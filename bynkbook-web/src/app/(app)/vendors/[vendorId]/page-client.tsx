@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 
 import { PageHeader } from "@/components/app/page-header";
+import { PaymentTrace } from "./payment-trace";
 import { FilterBar } from "@/components/primitives/FilterBar";
 import { AppDialog } from "@/components/primitives/AppDialog";
 import { AppDatePicker } from "@/components/primitives/AppDatePicker";
@@ -310,6 +311,7 @@ export default function VendorDetailPageClient() {
 
   const [apTab, setApTab] = useState<"bills" | "payments">("bills");
   const [vendorPayments, setVendorPayments] = useState<any[]>([]);
+  const [traceId, setTraceId] = useState<string | null>(null);
   const [paymentsErr, setPaymentsErr] = useState<string | null>(null);
 
   // Row-level pending state (never feels stuck)
@@ -1187,7 +1189,15 @@ export default function VendorDetailPageClient() {
             </div>
           ) : (
             <div className="rounded-lg border border-bb-border overflow-hidden">
-              <div className="max-h-[420px] overflow-auto">
+              <div className="divide-y divide-bb-border sm:hidden">
+                {paymentsErr ? <p role="alert" className="p-3 text-sm">{paymentsErr}</p> : !vendorPayments.length ? <p className="p-3 text-sm text-bb-text-muted">No vendor-linked payments yet.</p> : vendorPayments.map((payment) => (
+                  <button key={payment.entry_id} type="button" className="flex min-h-14 w-full items-center justify-between gap-3 p-3 text-left" onClick={() => setTraceId(payment.entry_id)}>
+                    <span><strong className="block text-sm">{payment.check_number ? `Check #${payment.check_number}` : payment.payee || "Vendor payment"}</strong><span className="text-xs text-bb-text-muted">{payment.date} · {payment.applied_bills?.length ?? 0} invoices</span></span>
+                    <span className="text-sm font-semibold tabular-nums">{formatUsdFromCents(centsFromAny(payment.amount_cents))}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="hidden max-h-[420px] overflow-auto sm:block">
                 <table className="w-full min-w-[1150px] table-fixed text-sm">
                   <colgroup>
                     <col style={{ width: 110 }} />
@@ -1235,7 +1245,7 @@ export default function VendorDetailPageClient() {
                             <td className="px-3 text-sm">
                               <span className="flex min-w-0 items-center gap-2">
                                 {isPending ? <Loader2 className="h-3 w-3 text-bb-text-subtle animate-spin" /> : null}
-                                <span className="truncate" title={String(p.payee ?? "")}>{p.payee}</span>
+                                <button type="button" className="truncate text-left font-semibold text-primary hover:underline" onClick={() => setTraceId(entryId)}>{p.check_number ? `Check #${p.check_number}` : p.payee || "View payment"}</button>
                                 {pendingAction === "APPLYING" ? (
                                   <span className="shrink-0 text-[11px] text-bb-text-muted">Applying…</span>
                                 ) : pendingAction === "UNAPPLYING" ? (
@@ -1265,7 +1275,7 @@ export default function VendorDetailPageClient() {
                                       <span className="truncate">{String(x.memo ?? "Invoice")}</span>
                                     </button>
                                   ))}
-                                  {p.applied_bills.length > 6 ? <span className="text-[11px] text-bb-text-muted">+{p.applied_bills.length - 6}</span> : null}
+                                  {p.applied_bills.length > 6 && <button type="button" className="text-xs text-primary underline" onClick={() => setTraceId(entryId)}>View all {p.applied_bills.length}</button>}
                                 </div>
                               ) : (
                                 <span className="text-bb-text-muted">—</span>
@@ -1282,8 +1292,7 @@ export default function VendorDetailPageClient() {
                                   disabled={isPending}
                                   title={isPending ? "This payment is updating…" : "Apply or unapply this payment"}
                                   onClick={() => {
-                                    const first = (accountsQ.data ?? []).find((a: any) => !a.archived_at)?.id ?? null;
-                                    if (first) setApplyAccountId(first);
+                                    setApplyAccountId(p.account_id ?? null);
                                     setPaymentEntryId(String(p.entry_id ?? p.id));
                                     setApplyOpen(true);
                                   }}
@@ -1308,6 +1317,12 @@ export default function VendorDetailPageClient() {
       <div className="space-y-2">
 
       <Card className="relative">
+        {traceId && businessId && vendorPayments.some((payment) => payment.entry_id === traceId) && (
+          <PaymentTrace businessId={businessId} payment={vendorPayments.find((payment) => payment.entry_id === traceId)}
+            onClose={() => setTraceId(null)} onApply={(accountId) => {
+              setApplyAccountId(accountId); setPaymentEntryId(traceId); setTraceId(null); setApplyOpen(true);
+            }} canApply={canWrite && !pendingPaymentByEntryId[traceId]} />
+        )}
         {uploadsUpdating ? <UpdatingOverlay /> : null}
         <div className={uploadsUpdating ? "pointer-events-none select-none blur-[1px]" : ""}>
           <CardHeader className="pb-2">

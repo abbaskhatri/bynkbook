@@ -1,3 +1,4 @@
+import { planningCents, planningMonth } from "./lib/planningValues";
 import { getPrisma } from "./lib/db";
 import { authorizeWrite } from "./lib/authz";
 import { logActivity } from "./lib/activityLog";
@@ -35,12 +36,6 @@ async function getMyRole(prisma: any, businessId: string, userId: string) {
 function canWrite(role: string | null) {
   const r = (role ?? "").toString().trim().toUpperCase();
   return r === "OWNER" || r === "ADMIN" || r === "BOOKKEEPER" || r === "ACCOUNTANT";
-}
-
-function requireMonth(v: any) {
-  const s = String(v ?? "").trim();
-  if (!/^\d{4}-\d{2}$/.test(s)) return null;
-  return s;
 }
 
 function monthStartYmd(month: string) {
@@ -85,7 +80,7 @@ export async function handler(event: any) {
   if (path !== `/v1/businesses/${biz}/budgets`) return json(404, { ok: false, error: "Not Found" });
 
   const q = qs(event);
-  const month = requireMonth(q.month);
+  const month = planningMonth(q.month);
   if (!month) return json(400, { ok: false, error: "month is required (YYYY-MM)" });
 
   const start = toUtcStart(monthStartYmd(month));
@@ -188,7 +183,7 @@ export async function handler(event: any) {
     if (!updates || updates.length === 0) return json(400, { ok: false, error: "updates is required" });
 
     // Validate categories exist in business + not archived
-    const catIds = updates.map((u: any) => String(u.category_id ?? "")).filter((x: string) => !!x);
+    const catIds = updates.map((u: any) => String(u?.category_id ?? "")).filter((x: string) => !!x);
     const cats = await prisma.category.findMany({
       where: { business_id: biz, id: { in: catIds }, archived_at: null },
       select: { id: true },
@@ -204,13 +199,11 @@ export async function handler(event: any) {
         continue;
       }
 
-      const centsNum = Number(u?.budget_cents);
-      if (!Number.isFinite(centsNum)) {
-        results.push({ category_id, ok: false, error: "budget_cents must be a number" });
+      const budget_cents = planningCents(u?.budget_cents);
+      if (budget_cents === null) {
+        results.push({ category_id, ok: false, error: "budget_cents must be nonnegative integer cents" });
         continue;
       }
-
-      const budget_cents = BigInt(Math.max(0, Math.trunc(centsNum)));
 
       const row = await prisma.budget.upsert({
         where: { business_id_month_category_id: { business_id: biz, month, category_id } },

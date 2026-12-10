@@ -114,3 +114,12 @@ export function parseMoneyToCents(input: string): number {
   const total = dollars * 100 + cents;
   return neg ? -total : total;
 }
+
+/** Parse an unsigned budget or goal without silently changing malformed input. */
+export function parsePlanningAmount(input: string): number | null {
+  const amount = input.trim().replace(/^\$\s*/, "");
+  if (!/^(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount)) return null;
+  const [dollars, fraction = ""] = amount.replaceAll(",", "").split(".");
+  const cents = Number((dollars || "0") + fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(cents) ? cents : null;
+}

@@ -95,10 +95,15 @@ export async function listMatchGroups(args: {
   businessId: string;
   accountId: string;
   status?: "active" | "all";
+  entryId?: string;
+  signal?: AbortSignal;
 }) {
   const { businessId, accountId, status = "active" } = args;
 
-  return apiFetch(`/v1/businesses/${businessId}/accounts/${accountId}/match-groups?status=${encodeURIComponent(status)}`, {
+  const query = new URLSearchParams({ status });
+  if (args.entryId) query.set("entryId", args.entryId);
+  return apiFetch(`/v1/businesses/${businessId}/accounts/${accountId}/match-groups?${query}`, {
+    signal: args.signal,
     method: "GET",
   });
 }

@@ -1287,16 +1287,18 @@ describe("syncTransactions", () => {
     expect(pendingRemoval).toBeUndefined();
   });
 
-  test("rekeys exact transaction payloads replayed under a new Plaid account identity", async () => {
+  test("rekeys a replayed transaction after a Plaid category version and account identity change", async () => {
     const replayed = makeTransaction({
       transaction_id: "txn-new-item-id",
       account_id: "plaid-acct-new",
       name: 'Zelle payment for "Payroll"; Conf# exact123',
+      personal_finance_category: { version: "v2", detailed: "TRANSFER_OUT_WIRE" },
       amount: 487.54,
       date: "2026-07-09",
     });
     const legacyRaw = {
       ...replayed,
+      personal_finance_category: { version: "v1", detailed: "TRANSFER_OUT_OTHER_TRANSFER_OUT" },
       transaction_id: "txn-old-item-id",
       account_id: "plaid-acct-old",
     };
@@ -2034,7 +2036,7 @@ describe("syncTransactions", () => {
     const calls = (plaid.transactionsSync as any).mock.calls.map((call: any[]) => call[0]);
     expect(calls[0]).toMatchObject({ cursor: undefined, options: { account_id: "plaid-acct-1" } });
     expect(calls[1]).toMatchObject({ cursor: undefined });
-    expect(calls[1]).not.toHaveProperty("options");
+    expect(calls[1].options).toEqual({ personal_finance_category_version: "v2" });
 
     const createCalls = (prisma.bankTransaction.create as any).mock.calls as any[][];
     expect(createCalls.map((call) => call[0].data.plaid_transaction_id)).toEqual(["txn-fallback-mapped"]);

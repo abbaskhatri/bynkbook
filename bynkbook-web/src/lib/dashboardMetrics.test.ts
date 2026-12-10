@@ -24,6 +24,12 @@ function row(overrides: Partial<AccountsSummaryRow>): AccountsSummaryRow {
 }
 
 describe("dashboard balance metrics", () => {
+  test("runway keeps fractional cents in the monthly average", () => {
+    const monthly = ["01", "02", "03"].map((month) => ({
+      month: "2026-" + month, cash_in_cents: "0", cash_out_cents: month === "02" ? "-1" : "0", net_cents: "0",
+    }));
+    expect(calculateCashRunway({ asOf: "2026-04-01", cashBalanceCents: "2", monthly }).display).toBe("6.0 months");
+  });
   test("compares bank and ledger balances only when their dates align", () => {
     expect(isBankSnapshotComparable("2026-07-15T23:00:00.000Z", "2026-07-15")).toBe(true);
     expect(isBankSnapshotComparable("2026-07-14T23:00:00.000Z", "2026-07-15")).toBe(false);

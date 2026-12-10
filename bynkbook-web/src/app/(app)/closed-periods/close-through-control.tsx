@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { AppDatePicker } from "@/components/primitives/AppDatePicker";
@@ -9,6 +9,7 @@ import { appErrorMessageOrNull } from "@/lib/errors/app-error";
 import { latestCompletedMonth, monthEndYmd } from "@/lib/closed-periods/date-range";
 
 import { closeThroughDate, previewClosedPeriods } from "@/lib/api/closedPeriods";
+import { CloseReviewExport } from "./close-review-export";
 
 type RangeMode = "MONTH" | "WEEK" | "CUSTOM";
 
@@ -73,6 +74,7 @@ export function CloseThroughControl({
 
   const [preview, setPreview] = useState<any>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  const requestVersion = useRef(0);
   const [override, setOverride] = useState(false);
   const [confirmOverride, setConfirmOverride] = useState(false);
   const rangeInvalid = effective.from > effective.to;
@@ -83,6 +85,8 @@ export function CloseThroughControl({
   const isClean = !!stats?.is_clean;
 
   const invalidatePreview = () => {
+    requestVersion.current++;
+    setPreviewBusy(false);
     setPreview(null);
     setOverride(false);
     setConfirmOverride(false);
@@ -92,6 +96,7 @@ export function CloseThroughControl({
     if (!businessId) return;
     if (rangeInvalid || endsInIncompleteMonth) return;
 
+    const version = ++requestVersion.current;
     setPreviewBusy(true);
     onError(null);
     setPreview(null);
@@ -104,17 +109,17 @@ export function CloseThroughControl({
         from: effective.from,
         to: effective.to,
       });
-      setPreview(res);
+      if (requestVersion.current === version) setPreview(res);
     } catch (e: any) {
-      onError(appErrorMessageOrNull(e) ?? "Preview failed");
+      if (requestVersion.current === version) onError(appErrorMessageOrNull(e) ?? "Preview failed");
     } finally {
-      setPreviewBusy(false);
+      if (requestVersion.current === version) setPreviewBusy(false);
     }
   };
 
   const doClose = async () => {
     if (!businessId) return;
-    if (!preview) return;
+    if (!canClose || !preview || preview.from !== effective.from || preview.to !== effective.to) return;
     if (!monthsAffected.length) return;
 
     if (!isClean && !override) return;
@@ -347,12 +352,13 @@ export function CloseThroughControl({
             </div>
           ) : null}
 
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            {businessId && <CloseReviewExport key={businessId + effective.from + effective.to} businessId={businessId} from={effective.from} to={effective.to} />}
             <Button
               className="h-9 px-3 text-sm"
               disabled={
                 loading ||
-                !preview ||
+                !canClose || !preview ||
                 !monthsAffected.length ||
                 rangeInvalid ||
                 endsInIncompleteMonth ||

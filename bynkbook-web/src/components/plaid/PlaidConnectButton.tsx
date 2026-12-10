@@ -419,6 +419,7 @@ function ScopedPlaidConnectButton(props: Props) {
     setConnecting(true);
     setErrorMsg(null);
 
+    let opened = false;
     try {
       // 1) Get link token from backend
       const lt = preparedLinkContext?.link_token
@@ -612,7 +613,13 @@ function ScopedPlaidConnectButton(props: Props) {
             openingRef.current = false;
           }
         },
-        onExit: () => {
+        onExit: (error: { error_code?: string; display_message?: string } | null) => {
+          if (!activeRef.current) return;
+          if (error) {
+            setErrorMsg(error.error_code === "INVALID_LINK_TOKEN"
+              ? "Your bank connection session expired. Start again to open a fresh session."
+              : error.display_message || "Bank connection could not finish. Try again.");
+          }
           setBusy(false);
           openingRef.current = false;
         },
@@ -620,12 +627,13 @@ function ScopedPlaidConnectButton(props: Props) {
 
       handlerRef.current = handler;
       handler.open();
+      opened = true;
     } catch (e: any) {
       setErrorMsg(e?.message ?? "Plaid failed to load, please retry");
     } finally {
       setConnecting(false);
-      // if we returned early due to Plaid missing, busy must be cleared
-      if (!handlerRef.current) {
+      // A previous handler can still exist when token creation or open fails.
+      if (!opened) {
         setBusy(false);
         openingRef.current = false;
       }
@@ -682,7 +690,7 @@ function ScopedPlaidConnectButton(props: Props) {
         <Landmark className="h-3.5 w-3.5" /> {busy ? "Opening…" : (props.label ?? "Connect bank")}
       </button>
 
-      {errorMsg ? <div className="mt-1 text-[11px] text-bb-status-danger-fg">{errorMsg}</div> : null}
+      {errorMsg ? <div role="alert" className="mt-1 text-xs text-bb-status-danger-fg">{errorMsg}</div> : null}
 
       <AppDialog
         open={openConfirm}

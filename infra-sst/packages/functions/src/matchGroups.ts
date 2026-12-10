@@ -969,12 +969,17 @@ export async function handler(event: any) {
     const q = event?.queryStringParameters ?? {};
     const status = (q?.status ?? "active").toString().trim().toUpperCase();
     const wantAll = status === "ALL";
+    const entryFilter = q.entryId;
+    if (entryFilter !== undefined && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(String(entryFilter))) {
+      return json(400, { ok: false, error: "Invalid entry ID" });
+    }
 
       const groups = await prisma.matchGroup.findMany({
         where: {
           business_id: businessId,
           account_id: accountId,
           ...(wantAll ? {} : { status: "ACTIVE" }),
+          ...(entryFilter ? { entries: { some: { business_id: businessId, account_id: accountId, entry_id: entryFilter } } } : {}),
         },
         orderBy: [{ created_at: "desc" }],
         select: {

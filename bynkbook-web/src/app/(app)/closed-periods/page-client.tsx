@@ -27,6 +27,14 @@ export default function ClosedPeriodsPageClient() {
   const bizIdFromUrl = sp.get("businessId") ?? sp.get("businessesId") ?? null;
   const businessId = bizIdFromUrl ?? (businessesQ.data?.[0]?.id ?? null);
 
+  return <BusinessCloseWorkspace key={businessId ?? ""} businessId={businessId} businessesQ={businessesQ} focus={(sp.get("focus") ?? "").toLowerCase()} />;
+}
+
+function BusinessCloseWorkspace({ businessId, businessesQ, focus }: {
+  businessId: string | null;
+  businessesQ: ReturnType<typeof useBusinesses>;
+  focus: string;
+}) {
   const myRole = useMemo(() => {
     if (!businessId) return null;
     const b = (businessesQ.data ?? []).find((x: any) => x?.id === businessId);
@@ -36,7 +44,6 @@ export default function ClosedPeriodsPageClient() {
   const canReopen = myRole === "OWNER";
   const canClose = myRole === "OWNER" || myRole === "ADMIN";
 
-  const focus = (sp.get("focus") ?? "").toLowerCase();
 
   const reopenSectionRef = useRef<HTMLDivElement | null>(null);
   const [reopenPulse, setReopenPulse] = useState(false);
@@ -83,8 +90,10 @@ export default function ClosedPeriodsPageClient() {
 
       // Load recent actions ONLY if Activity Log actually has real closed-period events
       try {
-        const a1 = await getActivity(businessId, { limit: 10, eventType: "CLOSED_PERIOD_CLOSED" });
-        const a2 = await getActivity(businessId, { limit: 10, eventType: "CLOSED_PERIOD_REOPENED" });
+        const [a1, a2] = await Promise.all([
+          getActivity(businessId, { limit: 10, eventType: "CLOSED_PERIOD_CLOSED" }),
+          getActivity(businessId, { limit: 10, eventType: "CLOSED_PERIOD_REOPENED" }),
+        ]);
         const merged = [...(a1.items ?? []), ...(a2.items ?? [])]
           .sort((x: any, y: any) => String(y.created_at).localeCompare(String(x.created_at)))
           .slice(0, 10);
