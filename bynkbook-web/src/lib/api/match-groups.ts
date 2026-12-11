@@ -180,14 +180,17 @@ export async function getChunkedMatchGroupPlacementSummary(args: {
   const bankTransactionIds = uniqueIds(args.bankTransactionIds);
   const entryIds = uniqueIds(args.entryIds);
 
+  const bankChunks = chunks(bankTransactionIds, PLACEMENT_SUMMARY_BANK_ID_CHUNK);
+  const entryChunks = chunks(entryIds, PLACEMENT_SUMMARY_ENTRY_ID_CHUNK);
   const requests: Promise<MatchGroupPlacementSummary>[] = [];
 
-  for (const bankChunk of chunks(bankTransactionIds, PLACEMENT_SUMMARY_BANK_ID_CHUNK)) {
-    requests.push(getMatchGroupPlacementSummary({ ...args, bankTransactionIds: bankChunk, entryIds: [] }));
-  }
-
-  for (const entryChunk of chunks(entryIds, PLACEMENT_SUMMARY_ENTRY_ID_CHUNK)) {
-    requests.push(getMatchGroupPlacementSummary({ ...args, bankTransactionIds: [], entryIds: entryChunk }));
+  // The endpoint applies separate limits to bank and ledger IDs.
+  for (let i = 0; i < Math.max(bankChunks.length, entryChunks.length); i++) {
+    requests.push(getMatchGroupPlacementSummary({
+      ...args,
+      bankTransactionIds: bankChunks[i] ?? [],
+      entryIds: entryChunks[i] ?? [],
+    }));
   }
 
   if (requests.length === 0) {
