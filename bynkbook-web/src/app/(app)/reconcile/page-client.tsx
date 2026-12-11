@@ -557,10 +557,8 @@ export default function ReconcilePageClient() {
   const [entriesBackgroundLoading, setEntriesBackgroundLoading] = useState(false);
   const [entriesBackgroundError, setEntriesBackgroundError] = useState<string | null>(null);
   const entriesBackgroundLoadingRef = useRef(false);
-  const [firstPlacementScope, setFirstPlacementScope] = useState("");
 
   useEffect(() => {
-    setFirstPlacementScope("");
     setEntriesHydratedScopeKey("");
     setEntriesExtraRows([]);
     setEntriesNextCursor(null);
@@ -590,73 +588,65 @@ export default function ReconcilePageClient() {
   useEffect(() => {
     if (!selectedBusinessId || !selectedAccountId) return;
     if (!bankScopeKey || entriesHydratedScopeKey !== bankScopeKey) return;
-    if (firstPlacementScope !== bankScopeKey) return;
     if (entriesBackgroundLoadingRef.current || entriesBackgroundError || !entriesHasMore || !entriesNextCursor) return;
     if (entriesBackgroundPageCount >= ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1) return;
 
     let cancelled = false;
     const cursor = entriesNextCursor;
-    const backgroundDelayMs = Math.min(1800, 650 + entriesBackgroundPageCount * 250);
-    const timer = window.setTimeout(() => {
-      (async () => {
-        entriesBackgroundLoadingRef.current = true;
-        setEntriesBackgroundLoading(true);
-        try {
-          const res = await listEntriesPage({
-            businessId: selectedBusinessId,
-            accountId: selectedAccountId,
-            limit: ENTRIES_API_LIMIT,
-            cursor,
-            date_from: from || undefined,
-            date_to: to || undefined,
+    void (async () => {
+      entriesBackgroundLoadingRef.current = true;
+      setEntriesBackgroundLoading(true);
+      try {
+        const res = await listEntriesPage({
+          businessId: selectedBusinessId,
+          accountId: selectedAccountId,
+          limit: ENTRIES_API_LIMIT,
+          cursor,
+          date_from: from || undefined,
+          date_to: to || undefined,
+        });
+
+        if (cancelled) return;
+
+        setEntriesExtraRows((prev) => {
+          const seen = new Set<string>();
+          for (const row of entriesQ.data ?? []) {
+            const id = String((row as any)?.id ?? "").trim();
+            if (id) seen.add(id);
+          }
+          for (const row of prev) {
+            const id = String(row?.id ?? "").trim();
+            if (id) seen.add(id);
+          }
+
+          const additions = res.items.filter((row: any) => {
+            const id = String(row?.id ?? "").trim();
+            if (!id || seen.has(id)) return false;
+            seen.add(id);
+            return true;
           });
 
-          if (cancelled) return;
+          return additions.length ? [...prev, ...additions] : prev;
+        });
 
-          setEntriesExtraRows((prev) => {
-            const seen = new Set<string>();
-            for (const row of entriesQ.data ?? []) {
-              const id = String((row as any)?.id ?? "").trim();
-              if (id) seen.add(id);
-            }
-            for (const row of prev) {
-              const id = String(row?.id ?? "").trim();
-              if (id) seen.add(id);
-            }
+        const nextCursor = typeof res.meta.nextCursor === "string" ? res.meta.nextCursor : null;
+        setEntriesNextCursor(nextCursor);
+        setEntriesHasMore(!!res.meta.hasMore && !!nextCursor);
+        setEntriesBackgroundPageCount((count) => count + 1);
+      } catch {
+        if (!cancelled) setEntriesBackgroundError("Older ledger entries could not be loaded. Refresh to retry.");
+      } finally {
+        entriesBackgroundLoadingRef.current = false;
+        setEntriesBackgroundLoading(false);
+      }
+    })();
 
-            const additions = res.items.filter((row: any) => {
-              const id = String(row?.id ?? "").trim();
-              if (!id || seen.has(id)) return false;
-              seen.add(id);
-              return true;
-            });
-
-            return additions.length ? [...prev, ...additions] : prev;
-          });
-
-          const nextCursor = typeof res.meta.nextCursor === "string" ? res.meta.nextCursor : null;
-          setEntriesNextCursor(nextCursor);
-          setEntriesHasMore(!!res.meta.hasMore && !!nextCursor);
-          setEntriesBackgroundPageCount((count) => count + 1);
-        } catch {
-          if (!cancelled) setEntriesBackgroundError("Older ledger entries could not be loaded. Refresh to retry.");
-        } finally {
-          entriesBackgroundLoadingRef.current = false;
-          setEntriesBackgroundLoading(false);
-        }
-      })();
-    }, backgroundDelayMs);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    return () => { cancelled = true; };
   }, [
     selectedBusinessId,
     selectedAccountId,
     bankScopeKey,
     entriesHydratedScopeKey,
-    firstPlacementScope,
     entriesHasMore,
     entriesNextCursor,
     entriesBackgroundPageCount,
@@ -1965,9 +1955,8 @@ export default function ReconcilePageClient() {
     if (!selectedBusinessId || !selectedAccountId) return;
     const entriesBackgroundHydrating =
       entriesBackgroundLoading ||
-      (entriesBackgroundPageCount > 0 && entriesHasMore && !entriesBackgroundError &&
-        entriesBackgroundPageCount < ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1);
-    if (!bankTruthHydrated || bankTxLoading || entriesInitialLoading || entriesBackgroundHydrating) return;
+      (!entriesBackgroundError && entriesHasMore && entriesBackgroundPageCount < ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1);
+    if (bankTxLoading || entriesInitialLoading || entriesBackgroundHydrating) return;
 
     const requestSeq = ++placementSummaryRequestSeqRef.current;
     const bankTransactionIds = bankTxSorted.map((row: any) => String(row?.id ?? "").trim()).filter(Boolean);
@@ -1996,7 +1985,6 @@ export default function ReconcilePageClient() {
       } finally {
         if (!cancelled && requestSeq === placementSummaryRequestSeqRef.current) {
           setMatchGroupsLoading(false);
-          setFirstPlacementScope(bankScopeKey);
         }
       }
     })();
@@ -2008,10 +1996,8 @@ export default function ReconcilePageClient() {
     selectedBusinessId,
     selectedAccountId,
     bankTxLoading,
-    bankScopeKey,
-    bankTruthHydrated,
-    entriesBackgroundError,
     entriesInitialLoading,
+    entriesBackgroundError,
     entriesBackgroundLoading,
     entriesHasMore,
     entriesBackgroundPageCount,
