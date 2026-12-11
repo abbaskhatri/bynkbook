@@ -113,7 +113,7 @@ function monthAbbr(raw: string) {
     return `${names[m - 1] ?? s} ${s.slice(2, 4)}`;
   }
 
-  return s || "�?"";
+  return s || "â€”";
 }
 
 function normalizeMonthKey(raw: any) {
@@ -135,12 +135,12 @@ function absBig(n: bigint) {
 }
 
 function fmtUsdAccountingFromCents(centsStr?: string): Money {
-  if (!centsStr) return { text: "�?"", isNeg: false };
+  if (!centsStr) return { text: "â€”", isNeg: false };
   let n: bigint;
   try {
     n = BigInt(centsStr);
   } catch {
-    return { text: "�?"", isNeg: false };
+    return { text: "â€”", isNeg: false };
   }
   const isNeg = n < 0n;
   const a = isNeg ? -n : n;
@@ -1082,7 +1082,7 @@ export default function DashboardPageClient() {
                       />
                     </div>
 
-                    <span className="text-xs text-bb-text-subtle">�+'</span>
+                    <span className="text-xs text-bb-text-subtle">â†’</span>
 
                     <div className="w-[155px]">
                       <AppDatePicker
@@ -1113,7 +1113,7 @@ export default function DashboardPageClient() {
 
       {showDashboardBody ? (
         (() => {
-          // Format each KPI once (was being called twice �?" once for .text, once for .isNeg).
+          // Format each KPI once (was being called twice â€” once for .text, once for .isNeg).
           const cashKpi = fmtUsdAccountingFromCents(cashBalanceCents);
           const bankCashKpi = fmtUsdAccountingFromCents(
             bankCash.complete ? bankCash.totalCents : undefined
@@ -1148,7 +1148,7 @@ export default function DashboardPageClient() {
 
           return (
         <>
-      {/* Onboarding checklist �?" only renders for businesses with incomplete setup */}
+      {/* Onboarding checklist â€” only renders for businesses with incomplete setup */}
       {setup ? <OnboardingChecklist
         businessId={selectedBusinessId ?? ""}
         accountsCount={onboardingAccountsCount}
@@ -1166,7 +1166,7 @@ export default function DashboardPageClient() {
                 <div className="mt-2 break-words text-4xl font-semibold tracking-tight tabular-nums">
                   {balancesLoading ? <Skeleton className="h-10 w-44" /> : accountsSummaryQ.data ? cashKpi.text : "Unavailable"}
                 </div>
-                <div className="mt-2 text-xs text-emerald-100">{selectedAccountLabel} A� As of {range.to}</div>
+                <div className="mt-2 text-xs text-emerald-100">{selectedAccountLabel} Â· As of {range.to}</div>
               </div>
               <Link className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md text-sm font-medium underline underline-offset-4" href={cashLedgerHref}>
                 Open ledger <ArrowRight aria-hidden="true" className="h-4 w-4" />
@@ -1308,7 +1308,7 @@ export default function DashboardPageClient() {
             loading: profitLoading,
             value: netKpi.text,
             isNeg: netKpi.isNeg,
-            sub: "Revenue �^' Expenses",
+            sub: "Revenue âˆ’ Expenses",
             tooltip: null as string | null,
             icon: Sigma,
             accent: "bg-primary",
@@ -1426,7 +1426,7 @@ export default function DashboardPageClient() {
                             {String(r.name ?? "Account")}
                           </div>
                           <div className="text-[11px] text-muted-foreground">
-                            {String(r.type ?? "")} A� {bankSnapshotLabel}
+                            {String(r.type ?? "")} Â· {bankSnapshotLabel}
                           </div>
                         </div>
                       </div>
@@ -1444,7 +1444,7 @@ export default function DashboardPageClient() {
                               className={`mt-0.5 truncate text-xs font-semibold tabular-nums ${moneyClassFromCents(value.cents ?? undefined)}`}
                               title={value.cents == null ? undefined : fmtUsdAccountingFromCents(value.cents).text}
                             >
-                              {value.cents == null ? "�?"" : fmtUsdAccountingFromCents(value.cents).text}
+                              {value.cents == null ? "â€”" : fmtUsdAccountingFromCents(value.cents).text}
                             </div>
                           </div>
                         ))}
@@ -1499,7 +1499,7 @@ export default function DashboardPageClient() {
             </CardContent>
           </Card>
 
-          {/* Collapsible AI Assistant �?" bundles AI Summary, Anomalies, and Ask AI
+          {/* Collapsible AI Assistant â€” bundles AI Summary, Anomalies, and Ask AI
               so the three sub-cards do not visually dominate the dashboard. */}
           <Card className="rounded-lg border border-bb-border shadow-sm overflow-hidden bg-bb-surface-card flex flex-col !gap-0 !py-0">
             <CHeader className="p-0 px-4 py-2 border-b border-bb-border flex flex-row items-center justify-between">
@@ -1527,7 +1527,7 @@ export default function DashboardPageClient() {
             </CHeader>
             {!aiPanelExpanded ? (
               <CardContent className="px-3 py-2 text-[11px] text-muted-foreground">
-                Summary, anomaly detection, and Q&A �?" all read-only, opt-in to control AI cost.
+                Summary, anomaly detection, and Q&A â€” all read-only, opt-in to control AI cost.
               </CardContent>
             ) : null}
           </Card>
@@ -1542,7 +1542,7 @@ export default function DashboardPageClient() {
             <CardTitle className="text-sm">AI Summary</CardTitle>
           </div>
           <div className="flex items-center gap-2">
-            {aiNarrativeQ.isFetching && aiNarrativeQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updating�?�</div> : null}
+            {aiNarrativeQ.isFetching && aiNarrativeQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updatingâ€¦</div> : null}
             <Button
               variant="outline"
               className="h-7 px-2 text-xs"
@@ -1584,7 +1584,7 @@ export default function DashboardPageClient() {
             <AlertTriangle className="h-4 w-4 text-bb-status-warning-fg" />
             <CardTitle className="text-sm">Anomalies</CardTitle>
           </div>
-          {aiAnomaliesQ.isFetching && aiAnomaliesQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updating�?�</div> : null}
+          {aiAnomaliesQ.isFetching && aiAnomaliesQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updatingâ€¦</div> : null}
         </CHeader>
 
         <CardContent className="space-y-2">
@@ -1606,7 +1606,7 @@ export default function DashboardPageClient() {
                 const medianDisplay =
                   medianCentsStr !== undefined && medianCentsStr !== null
                     ? formatUsdSafe(medianCentsStr)
-                    : "�?"";
+                    : "â€”";
                 const ledgerHref =
                   a?.entryId && selectedBusinessId
                     ? `/ledger?businessId=${encodeURIComponent(selectedBusinessId)}${
@@ -1622,8 +1622,8 @@ export default function DashboardPageClient() {
                         <div className="text-sm font-semibold text-foreground">{a.title ?? "Anomaly"}</div>
                         <div className="mt-0.5 text-[11px] text-foreground/70">{a.reason ?? ""}</div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
-                          Baseline median: {medianDisplay} �?� Sample: {a?.baseline?.sample_size ?? "�?""} �?� Confidence:{" "}
-                          {typeof a?.confidence === "number" ? Math.round(a.confidence * 100) + "%" : "�?""}
+                          Baseline median: {medianDisplay} â€¢ Sample: {a?.baseline?.sample_size ?? "â€”"} â€¢ Confidence:{" "}
+                          {typeof a?.confidence === "number" ? Math.round(a.confidence * 100) + "%" : "â€”"}
                         </div>
                       </div>
                       {ledgerHref ? (
@@ -1633,7 +1633,7 @@ export default function DashboardPageClient() {
                           className="text-[11px] font-medium text-primary hover:underline shrink-0"
                           title="Open ledger to inspect this entry"
                         >
-                          View ledger �+'
+                          View ledger â†’
                         </Link>
                       ) : null}
                     </div>
@@ -1654,7 +1654,7 @@ export default function DashboardPageClient() {
             <Sparkles className="h-4 w-4 text-primary" />
             <CardTitle className="text-sm">Ask AI</CardTitle>
           </div>
-          {chatBusy ? <div className="text-[11px] text-muted-foreground">Thinking�?�</div> : null}
+          {chatBusy ? <div className="text-[11px] text-muted-foreground">Thinkingâ€¦</div> : null}
         </CHeader>
 
         <CardContent className="space-y-2">
@@ -1701,7 +1701,7 @@ export default function DashboardPageClient() {
           </div>
 
           <div className="text-[11px] text-muted-foreground">
-            Uses dashboard aggregates only �?� No ledger dump �?� Includes links in answers when possible
+            Uses dashboard aggregates only â€¢ No ledger dump â€¢ Includes links in answers when possible
           </div>
         </CardContent>
       </Card>
@@ -1749,7 +1749,7 @@ export default function DashboardPageClient() {
                               {fmtUsdAccountingFromCents(r.ending_cash_cents).text}
                             </span>
                           ) : (
-                            <span className="text-bb-text-subtle">�?"</span>
+                            <span className="text-bb-text-subtle">â€”</span>
                           )}
                         </div>
                       </div>
