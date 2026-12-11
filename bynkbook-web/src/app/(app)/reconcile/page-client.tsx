@@ -556,7 +556,6 @@ export default function ReconcilePageClient() {
   const [entriesBackgroundPageCount, setEntriesBackgroundPageCount] = useState(0);
   const [entriesBackgroundLoading, setEntriesBackgroundLoading] = useState(false);
   const [entriesBackgroundError, setEntriesBackgroundError] = useState<string | null>(null);
-  const entriesBackgroundLoadingRef = useRef(false);
 
   useEffect(() => {
     setEntriesHydratedScopeKey("");
@@ -564,7 +563,6 @@ export default function ReconcilePageClient() {
     setEntriesNextCursor(null);
     setEntriesHasMore(false);
     setEntriesBackgroundPageCount(0);
-    entriesBackgroundLoadingRef.current = false;
     setEntriesBackgroundLoading(false);
     setEntriesBackgroundError(null);
     setExpectedVisibleN(PAGE_CHUNK);
@@ -588,25 +586,25 @@ export default function ReconcilePageClient() {
   useEffect(() => {
     if (!selectedBusinessId || !selectedAccountId) return;
     if (!bankScopeKey || entriesHydratedScopeKey !== bankScopeKey) return;
-    if (entriesBackgroundLoadingRef.current || entriesBackgroundError || !entriesHasMore || !entriesNextCursor) return;
+    if (entriesBackgroundError || !entriesHasMore || !entriesNextCursor) return;
     if (entriesBackgroundPageCount >= ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     const cursor = entriesNextCursor;
     void (async () => {
-      entriesBackgroundLoadingRef.current = true;
       setEntriesBackgroundLoading(true);
       try {
         const res = await listEntriesPage({
           businessId: selectedBusinessId,
           accountId: selectedAccountId,
           limit: ENTRIES_API_LIMIT,
+          signal: controller.signal,
           cursor,
           date_from: from || undefined,
           date_to: to || undefined,
         });
 
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
 
         setEntriesExtraRows((prev) => {
           const seen = new Set<string>();
@@ -634,14 +632,16 @@ export default function ReconcilePageClient() {
         setEntriesHasMore(!!res.meta.hasMore && !!nextCursor);
         setEntriesBackgroundPageCount((count) => count + 1);
       } catch {
-        if (!cancelled) setEntriesBackgroundError("Older ledger entries could not be loaded. Refresh to retry.");
+        if (!controller.signal.aborted) setEntriesBackgroundError("Older ledger entries could not be loaded. Refresh to retry.");
       } finally {
-        entriesBackgroundLoadingRef.current = false;
-        setEntriesBackgroundLoading(false);
+        if (!controller.signal.aborted) setEntriesBackgroundLoading(false);
       }
     })();
 
-    return () => { cancelled = true; };
+    return () => {
+      controller.abort();
+      setEntriesBackgroundLoading(false);
+    };
   }, [
     selectedBusinessId,
     selectedAccountId,
