@@ -557,8 +557,10 @@ export default function ReconcilePageClient() {
   const [entriesBackgroundLoading, setEntriesBackgroundLoading] = useState(false);
   const [entriesBackgroundError, setEntriesBackgroundError] = useState<string | null>(null);
   const entriesBackgroundLoadingRef = useRef(false);
+  const [firstPlacementScope, setFirstPlacementScope] = useState("");
 
   useEffect(() => {
+    setFirstPlacementScope("");
     setEntriesHydratedScopeKey("");
     setEntriesExtraRows([]);
     setEntriesNextCursor(null);
@@ -588,6 +590,7 @@ export default function ReconcilePageClient() {
   useEffect(() => {
     if (!selectedBusinessId || !selectedAccountId) return;
     if (!bankScopeKey || entriesHydratedScopeKey !== bankScopeKey) return;
+    if (firstPlacementScope !== bankScopeKey) return;
     if (entriesBackgroundLoadingRef.current || entriesBackgroundError || !entriesHasMore || !entriesNextCursor) return;
     if (entriesBackgroundPageCount >= ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1) return;
 
@@ -653,6 +656,7 @@ export default function ReconcilePageClient() {
     selectedAccountId,
     bankScopeKey,
     entriesHydratedScopeKey,
+    firstPlacementScope,
     entriesHasMore,
     entriesNextCursor,
     entriesBackgroundPageCount,
@@ -1961,8 +1965,9 @@ export default function ReconcilePageClient() {
     if (!selectedBusinessId || !selectedAccountId) return;
     const entriesBackgroundHydrating =
       entriesBackgroundLoading ||
-      (entriesHasMore && entriesBackgroundPageCount < ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1);
-    if (bankTxLoading || entriesInitialLoading || entriesBackgroundHydrating) return;
+      (entriesBackgroundPageCount > 0 && entriesHasMore && !entriesBackgroundError &&
+        entriesBackgroundPageCount < ENTRIES_BACKGROUND_MAX_PAGE_COUNT - 1);
+    if (!bankTruthHydrated || bankTxLoading || entriesInitialLoading || entriesBackgroundHydrating) return;
 
     const requestSeq = ++placementSummaryRequestSeqRef.current;
     const bankTransactionIds = bankTxSorted.map((row: any) => String(row?.id ?? "").trim()).filter(Boolean);
@@ -1991,6 +1996,7 @@ export default function ReconcilePageClient() {
       } finally {
         if (!cancelled && requestSeq === placementSummaryRequestSeqRef.current) {
           setMatchGroupsLoading(false);
+          setFirstPlacementScope(bankScopeKey);
         }
       }
     })();
@@ -2002,6 +2008,9 @@ export default function ReconcilePageClient() {
     selectedBusinessId,
     selectedAccountId,
     bankTxLoading,
+    bankScopeKey,
+    bankTruthHydrated,
+    entriesBackgroundError,
     entriesInitialLoading,
     entriesBackgroundLoading,
     entriesHasMore,
