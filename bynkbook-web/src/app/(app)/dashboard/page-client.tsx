@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 // Auth handled by AppShell
@@ -9,7 +9,6 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useBusinesses } from "@/lib/queries/useBusinesses";
 import { useAccounts } from "@/lib/queries/useAccounts";
-import { useIdleReady } from "@/lib/useIdleReady";
 import { usePreferredAccountId } from "@/lib/accountSelection";
 import { getPnlSummary, getCashflowSeries, getCategories, getAccountsSummary } from "@/lib/api/reports";
 import { getAttentionSummary } from "@/lib/api/attentionSummary";
@@ -36,7 +35,6 @@ import { Button } from "@/components/ui/button";
 
 import {
   LayoutDashboard,
-  Wallet,
   Timer,
   TrendingUp,
   TrendingDown,
@@ -115,7 +113,7 @@ function monthAbbr(raw: string) {
     return `${names[m - 1] ?? s} ${s.slice(2, 4)}`;
   }
 
-  return s || "—";
+  return s || "â€”";
 }
 
 function normalizeMonthKey(raw: any) {
@@ -137,12 +135,12 @@ function absBig(n: bigint) {
 }
 
 function fmtUsdAccountingFromCents(centsStr?: string): Money {
-  if (!centsStr) return { text: "—", isNeg: false };
+  if (!centsStr) return { text: "â€”", isNeg: false };
   let n: bigint;
   try {
     n = BigInt(centsStr);
   } catch {
-    return { text: "—", isNeg: false };
+    return { text: "â€”", isNeg: false };
   }
   const isNeg = n < 0n;
   const a = isNeg ? -n : n;
@@ -205,7 +203,7 @@ function DashboardCommandAction({
   href: string;
   icon: LucideIcon;
   label: string;
-  count: number;
+  count: number | null;
   meta: string;
   tone: DashboardCommandTone;
   loading: boolean;
@@ -224,11 +222,12 @@ function DashboardCommandAction({
 
       <span className="min-w-0 flex-1">
         <span className="block text-sm font-semibold leading-tight text-foreground">
-          {loading ? <Skeleton className="h-4 w-28" /> : `${count} ${label}`}
+          {label}
         </span>
         <span className="mt-1 block truncate text-xs text-muted-foreground">{meta}</span>
       </span>
 
+      {loading ? <Skeleton className="h-4 w-6" /> : count !== null ? <span className="text-lg font-semibold tabular-nums">{count}</span> : null}
       <ArrowRight className="h-4 w-4 shrink-0 text-bb-text-subtle opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:opacity-100" />
     </Link>
   );
@@ -300,11 +299,6 @@ export default function DashboardPageClient() {
   }, [periodMode, customFrom, customTo]);
 
   const dashEnabled = !!selectedBusinessId;
-
-  // Defer non-critical widgets (Next actions badge) until idle so primary
-  // dashboard content (P&L chart, Cashflow chart, account cards) gets the
-  // network bandwidth on first paint.
-  const dashIdleReady = useIdleReady(dashEnabled, 1200);
 
   // Account scope selector: All accounts vs a specific account
   const [accountScopeId, setAccountScopeId] = useState<string>("all");
@@ -389,12 +383,11 @@ export default function DashboardPageClient() {
   const attentionSummaryQ = useQuery({
     queryKey: attentionSummaryKey(selectedBusinessId, issuesAccountScopeId),
     queryFn: () => getAttentionSummary({ businessId: selectedBusinessId as string, accountId: issuesAccountScopeId }),
-    enabled: dashEnabled && !!issuesAccountScopeId && dashIdleReady,
+    enabled: dashEnabled && !!issuesAccountScopeId,
     staleTime: 20_000,
     placeholderData: keepScopedData({ 1: selectedBusinessId || "", 2: issuesAccountScopeId || "all" }),
   });
 
-  const attentionLoading = attentionSummaryQ.isLoading && !attentionSummaryQ.data;
   const openIssuesN = Number(attentionSummaryQ.data?.issue_count ?? 0) || 0;
   const uncategorizedN = Number(attentionSummaryQ.data?.uncategorized_count ?? 0) || 0;
   const bankUnmatchedN = Number(attentionSummaryQ.data?.bank_unmatched_count ?? 0) || 0;
@@ -416,7 +409,7 @@ export default function DashboardPageClient() {
   });
 
   // Scoped summary for the selected account (or all)
-  const accountsSummaryQ = useQuery({
+  const scopedAccountsQ = useQuery({
     queryKey: ["dashboardExec", "accountsSummary", selectedBusinessId, range.to, accountScopeId],
     queryFn: () =>
       getAccountsSummary(selectedBusinessId as string, {
@@ -424,10 +417,12 @@ export default function DashboardPageClient() {
         accountId: accountScopeId,
         includeArchived: false,
       }),
-    enabled: dashEnabled,
+    enabled: dashEnabled && accountScopeId !== "all",
     staleTime: 20_000,
     placeholderData: keepScopedData({ 2: selectedBusinessId, 4: accountScopeId }),
   });
+
+  const accountsSummaryQ = accountScopeId === "all" ? accountsAllQ : scopedAccountsQ;
 
   const [aiInsightsRequested, setAiInsightsRequested] = useState(false);
   // Collapsible AI panel: when collapsed, only a single CTA shows.
@@ -521,15 +516,11 @@ export default function DashboardPageClient() {
     void accountsSummaryQ.refetch();
   };
 
-  const dashboardInitialLoading =
-    businessesQ.isLoading ||
-    (dashEnabled &&
-      ((pnlQ.isLoading && !pnlQ.data) ||
-        (cashflowQ.isLoading && !cashflowQ.data) ||
-        (categoriesQ.isLoading && !categoriesQ.data) ||
-        (accountsSummaryQ.isLoading && !accountsSummaryQ.data)));
+  const balancesLoading = businessesQ.isLoading || accountsSummaryQ.isPending || accountsSummaryQ.isPlaceholderData;
+  const profitLoading = businessesQ.isLoading || pnlQ.isPending || pnlQ.isPlaceholderData;
+  const flowLoading = businessesQ.isLoading || cashflowQ.isPending || cashflowQ.isPlaceholderData;
   const showDashboardBody = !!selectedBusinessId || businessesQ.isLoading;
-  const showAttentionLoading = dashboardInitialLoading || attentionLoading;
+  const showAttentionLoading = businessesQ.isLoading || accountsQ.isPending || (!!issuesAccountScopeId && attentionSummaryQ.isPending);
 
   // ---- Derivations (deterministic only) ----
   const cashBalanceCents = useMemo(
@@ -722,11 +713,8 @@ export default function DashboardPageClient() {
     }
   }
 
-  // Area chart animation: tween values over 200ms when series length matches.
-  const [animCashMonthly, setAnimCashMonthly] = useState(cashMonthly);
-
   const cashBarsData = useMemo(() => {
-    return (animCashMonthly ?? []).map((r: any) => {
+    return (cashMonthly ?? []).map((r: any) => {
       const cashIn = centsToNumber(String(r.cashInCents ?? "0")); // dollars (>=0)
       const cashOutAbs = Math.abs(centsToNumber(String(r.cashOutCents ?? "0"))); // dollars (abs)
       return {
@@ -736,10 +724,10 @@ export default function DashboardPageClient() {
         cashOutAbs,
       };
     });
-  }, [animCashMonthly]);
+  }, [cashMonthly]);
 
   const cashPosData = useMemo(() => {
-    return (animCashMonthly ?? []).map((r: any) => {
+    return (cashMonthly ?? []).map((r: any) => {
       const endingCash = centsToNumber(String(r.endingCashCents ?? "0")); // dollars
       return {
         ym: String(r.ym ?? ""),
@@ -749,88 +737,6 @@ export default function DashboardPageClient() {
         endingCashNeg: Math.min(endingCash, 0),
       };
     });
-  }, [animCashMonthly]);
-
-  const prevCashMonthlyRef = useRef(cashMonthly);
-
-  useEffect(() => {
-    const prev = prevCashMonthlyRef.current;
-    const next = cashMonthly;
-
-    // If shape changes, snap (still keep-last-good visually during fetch).
-    if (!prev || !next || prev.length !== next.length || prev.length < 2) {
-      prevCashMonthlyRef.current = next;
-      setAnimCashMonthly(next);
-      return;
-    }
-
-    // If values unchanged, do nothing.
-    const same = prev.every(
-      (p: any, i: number) =>
-        p.ym === next[i].ym &&
-        String(p.endingCashCents) === String(next[i].endingCashCents) &&
-        String(p.cashInCents) === String(next[i].cashInCents) &&
-        String(p.cashOutCents) === String(next[i].cashOutCents) &&
-        String(p.netCents) === String(next[i].netCents)
-    );
-    if (same) return;
-
-    const start = performance.now();
-    const dur = 200;
-
-    const centsNum = (s: any) => {
-      try {
-        return Number(BigInt(String(s ?? "0")));
-      } catch {
-        return 0;
-      }
-    };
-
-    const prevEnd = prev.map((r: any) => centsNum(r.endingCashCents));
-    const nextEnd = next.map((r: any) => centsNum(r.endingCashCents));
-
-    const prevIn = prev.map((r: any) => centsNum(r.cashInCents));
-    const nextIn = next.map((r: any) => centsNum(r.cashInCents));
-
-    const prevOut = prev.map((r: any) => centsNum(r.cashOutCents));
-    const nextOut = next.map((r: any) => centsNum(r.cashOutCents));
-
-    const prevNet = prev.map((r: any) => centsNum(r.netCents));
-    const nextNet = next.map((r: any) => centsNum(r.netCents));
-
-    let raf = 0;
-    const tick = (t: number) => {
-      const k = Math.min(1, (t - start) / dur);
-      const ease = 1 - Math.pow(1 - k, 3); // easeOutCubic
-
-      const blended = next.map((r: any, i: number) => {
-        const lerp = (a: number, b: number) => a + (b - a) * ease;
-
-        const endC = BigInt(Math.round(lerp(prevEnd[i], nextEnd[i])));
-        const inC = BigInt(Math.round(lerp(prevIn[i], nextIn[i])));
-        const outC = BigInt(Math.round(lerp(prevOut[i], nextOut[i])));
-        const netC = BigInt(Math.round(lerp(prevNet[i], nextNet[i])));
-
-        return {
-          ...r,
-          endingCashCents: String(endC),
-          cashInCents: String(inC),
-          cashOutCents: String(outC),
-          netCents: String(netC),
-        };
-      });
-
-      setAnimCashMonthly(blended);
-
-      if (k < 1) raf = requestAnimationFrame(tick);
-      else {
-        prevCashMonthlyRef.current = next;
-        setAnimCashMonthly(next);
-      }
-    };
-
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
   }, [cashMonthly]);
 
   const runway = useMemo(
@@ -1176,7 +1082,7 @@ export default function DashboardPageClient() {
                       />
                     </div>
 
-                    <span className="text-xs text-bb-text-subtle">→</span>
+                    <span className="text-xs text-bb-text-subtle">â†’</span>
 
                     <div className="w-[155px]">
                       <AppDatePicker
@@ -1205,16 +1111,9 @@ export default function DashboardPageClient() {
         <InlineBanner title={dashErr.title} message={dashErr.detail} onRetry={() => refetchAll()} />
       ) : null}
 
-      {dashboardInitialLoading ? (
-        <div className="flex items-center justify-between rounded-[10px] border border-bb-border bg-bb-surface-card px-3 py-2 text-sm text-muted-foreground shadow-sm">
-          <span>Loading dashboard</span>
-          <Skeleton className="h-3 w-28" />
-        </div>
-      ) : null}
-
       {showDashboardBody ? (
         (() => {
-          // Format each KPI once (was being called twice — once for .text, once for .isNeg).
+          // Format each KPI once (was being called twice â€” once for .text, once for .isNeg).
           const cashKpi = fmtUsdAccountingFromCents(cashBalanceCents);
           const bankCashKpi = fmtUsdAccountingFromCents(
             bankCash.complete ? bankCash.totalCents : undefined
@@ -1239,9 +1138,9 @@ export default function DashboardPageClient() {
           const isCashAccountScope = String(selectedAccountRow?.type ?? "").toUpperCase() === "CASH";
           const cashLedgerHref = selectedBusinessId && accountScopeId !== "all"
             ? `/ledger?businessId=${encodeURIComponent(selectedBusinessId)}&accountId=${encodeURIComponent(accountScopeId)}`
-            : "/ledger";
+            : selectedBusinessId ? `/ledger?businessId=${encodeURIComponent(selectedBusinessId)}` : "/ledger";
 
-          const commandStatus = showAttentionLoading
+          const commandStatus = attentionSummaryQ.isError || accountsQ.isError ? "Queue unavailable" : !issuesAccountScopeId && !accountsQ.isPending ? "No account selected" : showAttentionLoading
             ? null
             : nextActionsN > 0
               ? `${nextActionsN} open`
@@ -1249,7 +1148,7 @@ export default function DashboardPageClient() {
 
           return (
         <>
-      {/* Onboarding checklist — only renders for businesses with incomplete setup */}
+      {/* Onboarding checklist â€” only renders for businesses with incomplete setup */}
       {setup ? <OnboardingChecklist
         businessId={selectedBusinessId ?? ""}
         accountsCount={onboardingAccountsCount}
@@ -1260,16 +1159,28 @@ export default function DashboardPageClient() {
       {/* Command Center */}
       <Card className="overflow-hidden rounded-lg border border-bb-border bg-bb-surface-elevated shadow-sm !gap-0 !py-0">
         <CardContent className="p-0">
-          <div className="grid gap-0 xl:grid-cols-[minmax(0,1fr)_300px]">
+          <div className="grid md:grid-cols-[minmax(0,0.85fr)_minmax(0,1.5fr)]">
+            <section className="flex min-w-0 flex-col justify-between gap-5 bg-[#123e38] p-5 text-white sm:p-7">
+              <div>
+                <h2 className="text-sm font-medium text-emerald-100">Ledger cash balance</h2>
+                <div className="mt-2 break-words text-4xl font-semibold tracking-tight tabular-nums">
+                  {balancesLoading ? <Skeleton className="h-10 w-44" /> : accountsSummaryQ.data ? cashKpi.text : "Unavailable"}
+                </div>
+                <div className="mt-2 text-xs text-emerald-100">{selectedAccountLabel} Â· As of {range.to}</div>
+              </div>
+              <Link className="inline-flex min-h-10 w-fit items-center gap-2 rounded-md text-sm font-medium underline underline-offset-4" href={cashLedgerHref}>
+                Open ledger <ArrowRight aria-hidden="true" className="h-4 w-4" />
+              </Link>
+            </section>
             <div className="min-w-0 p-4 md:p-5">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0">
                   <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    Today&apos;s bookkeeping
+                    {(accountsAllQ.data?.rows ?? []).find(row => row.account_id === issuesAccountScopeId)?.name ?? "Bookkeeping"}
                   </div>
                   <div className="mt-1 flex items-center gap-2">
-                    <h2 className="text-lg font-semibold leading-tight text-foreground">Your next step</h2>
-                    {!showAttentionLoading && nextActionsN === 0 ? (
+                    <h2 className="text-lg font-semibold leading-tight text-foreground">Review queue</h2>
+                    {commandStatus === "All clear" ? (
                       <CheckCircle2 className="h-4 w-4 text-bb-status-success-fg" strokeWidth={2.2} />
                     ) : null}
                   </div>
@@ -1280,12 +1191,12 @@ export default function DashboardPageClient() {
                 </div>
               </div>
 
-              <div className="mt-4 grid gap-2 sm:grid-cols-3">
+              <div className="mt-4 grid gap-2 lg:grid-cols-3">
                 <DashboardCommandAction
                   href={issuesHref}
                   icon={AlertTriangle}
                   label="Open issues"
-                  count={openIssuesN}
+                  count={attentionSummaryQ.data ? openIssuesN : null}
                   meta="Resolve exceptions"
                   tone="danger"
                   loading={showAttentionLoading}
@@ -1294,7 +1205,7 @@ export default function DashboardPageClient() {
                   href={categoryReviewHref}
                   icon={Tag}
                   label="Uncategorized"
-                  count={uncategorizedN}
+                  count={attentionSummaryQ.data ? uncategorizedN : null}
                   meta="Assign categories"
                   tone="success"
                   loading={showAttentionLoading}
@@ -1304,7 +1215,7 @@ export default function DashboardPageClient() {
                     href={cashLedgerHref}
                     icon={Landmark}
                     label="Cash book"
-                    count={0}
+                    count={null}
                     meta="Reconciliation not required"
                     tone="success"
                     loading={showAttentionLoading}
@@ -1314,59 +1225,27 @@ export default function DashboardPageClient() {
                     href={reconcileHref}
                     icon={Landmark}
                     label="Bank unmatched"
-                    count={bankUnmatchedN}
+                    count={attentionSummaryQ.data ? bankUnmatchedN : null}
                     meta="Review activity"
                     tone="warning"
                     loading={showAttentionLoading}
                   />
                 )}
               </div>
-            </div>
-
-            <div className="border-t border-bb-border bg-bb-surface-soft/80 p-4 md:p-5 xl:border-l xl:border-t-0">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Period</div>
-              <div className="mt-1 text-sm font-semibold text-foreground">{range.from} to {range.to}</div>
-              <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded-md border border-bb-border bg-bb-surface-card px-3 py-2">
-                  <div className="text-muted-foreground">Scope</div>
-                  <div className="mt-1 truncate font-medium text-foreground" title={selectedAccountLabel}>
-                    {selectedAccountLabel}
-                  </div>
-                </div>
-                <div className="rounded-md border border-bb-border bg-bb-surface-card px-3 py-2">
-                  <div className="text-muted-foreground">Net</div>
-                  <div className={`mt-1 truncate font-semibold tabular-nums ${netKpi.isNeg ? "text-bb-amount-negative" : "text-bb-amount-positive"}`}>
-                    {dashboardInitialLoading || pnlQ.isFetching ? <Skeleton className="h-4 w-20" /> : netKpi.text}
-                  </div>
-                </div>
-              </div>
-              <Button asChild variant="outline" className="mt-3 h-9 w-full justify-between bg-bb-surface-card">
-                <Link href={`/operations?businessId=${encodeURIComponent(String(selectedBusinessId ?? ""))}`}>
-                  Financial operations
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
-              </Button>
+              <Link className="mt-4 inline-flex items-center gap-2 text-sm font-medium text-primary underline-offset-4 hover:underline" href={`/operations?businessId=${encodeURIComponent(String(selectedBusinessId ?? ""))}`}>
+                Financial operations <ArrowRight aria-hidden="true" className="h-4 w-4" />
+              </Link>
             </div>
           </div>
         </CardContent>
       </Card>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
         {[
           {
-            label: "Ledger Cash Balance",
-            value: cashKpi.text,
-            isNeg: cashKpi.isNeg,
-            sub: `As of ${range.to}`,
-            tooltip: null as string | null,
-            icon: Wallet,
-            accent: "bg-primary",
-            iconBg: "bg-bb-status-success-bg",
-            iconFg: "text-bb-status-success-fg",
-          },
-          {
             label: "Latest Bank Cash",
+            loading: balancesLoading,
             value: bankCashKpi.text,
             isNeg: bankCashKpi.isNeg,
             sub:
@@ -1390,6 +1269,7 @@ export default function DashboardPageClient() {
           },
           {
             label: "Cash Runway",
+            loading: flowLoading || balancesLoading,
             value: runway.display,
             isNeg: false,
             sub: "3 completed months of expenses",
@@ -1401,6 +1281,7 @@ export default function DashboardPageClient() {
           },
           {
             label: "Revenue",
+            loading: profitLoading,
             value: revenueKpi.text,
             isNeg: revenueKpi.isNeg,
             sub: "Cash-basis",
@@ -1412,6 +1293,7 @@ export default function DashboardPageClient() {
           },
           {
             label: "Expenses",
+            loading: profitLoading,
             value: expensesKpi.text,
             isNeg: expensesKpi.isNeg,
             sub: "Cash-basis",
@@ -1423,9 +1305,10 @@ export default function DashboardPageClient() {
           },
           {
             label: "Net",
+            loading: profitLoading,
             value: netKpi.text,
             isNeg: netKpi.isNeg,
-            sub: "Revenue − Expenses",
+            sub: "Revenue âˆ’ Expenses",
             tooltip: null as string | null,
             icon: Sigma,
             accent: "bg-primary",
@@ -1434,12 +1317,12 @@ export default function DashboardPageClient() {
           },
         ].map((k) => {
           const Icon = k.icon;
-          const loading = dashboardInitialLoading || pnlQ.isFetching || cashflowQ.isFetching || accountsSummaryQ.isFetching;
+          const loading = k.loading;
 
           return (
             <Card key={k.label} className="flex flex-col gap-3 py-3 rounded-lg border border-bb-border bg-bb-surface-card text-card-foreground shadow-sm overflow-hidden">
-              <CardContent className="px-4 py-3">
-                <div className="flex items-center gap-3">
+              <CardContent className="px-3 py-1">
+                <div className="flex flex-col items-start gap-2 2xl:flex-row">
                   <div className={`inline-flex h-8 w-8 items-center justify-center rounded-md ${k.iconBg}`}>
                     <Icon className={`h-4 w-4 ${k.iconFg}`} strokeWidth={2.2} />
                   </div>
@@ -1474,9 +1357,9 @@ export default function DashboardPageClient() {
         {/* LEFT: charts stack */}
         <div className="space-y-4 xl:col-span-2">
           <DashboardChartPanels
-            cashflowLoading={dashboardInitialLoading || cashflowQ.isFetching}
-            cashPositionLoading={dashboardInitialLoading || cashflowQ.isFetching || accountsSummaryQ.isFetching}
-            categoriesLoading={dashboardInitialLoading || categoriesQ.isFetching}
+            cashflowLoading={flowLoading}
+            cashPositionLoading={flowLoading || balancesLoading}
+            categoriesLoading={categoriesQ.isPending || categoriesQ.isPlaceholderData}
             cashBarsData={cashBarsData}
             cashPosData={cashPosData}
             expensePieData={expensePieData}
@@ -1503,7 +1386,7 @@ export default function DashboardPageClient() {
             </CHeader>
 
             <CardContent className="p-0">
-              {dashboardInitialLoading ? (
+              {balancesLoading ? (
                 <div className="px-4 py-3 space-y-3">
                   <Skeleton className="h-10 w-full" />
                   <Skeleton className="h-10 w-full" />
@@ -1543,7 +1426,7 @@ export default function DashboardPageClient() {
                             {String(r.name ?? "Account")}
                           </div>
                           <div className="text-[11px] text-muted-foreground">
-                            {String(r.type ?? "")} · {bankSnapshotLabel}
+                            {String(r.type ?? "")} Â· {bankSnapshotLabel}
                           </div>
                         </div>
                       </div>
@@ -1561,7 +1444,7 @@ export default function DashboardPageClient() {
                               className={`mt-0.5 truncate text-xs font-semibold tabular-nums ${moneyClassFromCents(value.cents ?? undefined)}`}
                               title={value.cents == null ? undefined : fmtUsdAccountingFromCents(value.cents).text}
                             >
-                              {value.cents == null ? "—" : fmtUsdAccountingFromCents(value.cents).text}
+                              {value.cents == null ? "â€”" : fmtUsdAccountingFromCents(value.cents).text}
                             </div>
                           </div>
                         ))}
@@ -1616,7 +1499,7 @@ export default function DashboardPageClient() {
             </CardContent>
           </Card>
 
-          {/* Collapsible AI Assistant — bundles AI Summary, Anomalies, and Ask AI
+          {/* Collapsible AI Assistant â€” bundles AI Summary, Anomalies, and Ask AI
               so the three sub-cards do not visually dominate the dashboard. */}
           <Card className="rounded-lg border border-bb-border shadow-sm overflow-hidden bg-bb-surface-card flex flex-col !gap-0 !py-0">
             <CHeader className="p-0 px-4 py-2 border-b border-bb-border flex flex-row items-center justify-between">
@@ -1644,7 +1527,7 @@ export default function DashboardPageClient() {
             </CHeader>
             {!aiPanelExpanded ? (
               <CardContent className="px-3 py-2 text-[11px] text-muted-foreground">
-                Summary, anomaly detection, and Q&A — all read-only, opt-in to control AI cost.
+                Summary, anomaly detection, and Q&A â€” all read-only, opt-in to control AI cost.
               </CardContent>
             ) : null}
           </Card>
@@ -1659,7 +1542,7 @@ export default function DashboardPageClient() {
             <CardTitle className="text-sm">AI Summary</CardTitle>
           </div>
           <div className="flex items-center gap-2">
-            {aiNarrativeQ.isFetching && aiNarrativeQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updating…</div> : null}
+            {aiNarrativeQ.isFetching && aiNarrativeQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updatingâ€¦</div> : null}
             <Button
               variant="outline"
               className="h-7 px-2 text-xs"
@@ -1701,7 +1584,7 @@ export default function DashboardPageClient() {
             <AlertTriangle className="h-4 w-4 text-bb-status-warning-fg" />
             <CardTitle className="text-sm">Anomalies</CardTitle>
           </div>
-          {aiAnomaliesQ.isFetching && aiAnomaliesQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updating…</div> : null}
+          {aiAnomaliesQ.isFetching && aiAnomaliesQ.data?.ok ? <div className="text-[11px] text-muted-foreground">Updatingâ€¦</div> : null}
         </CHeader>
 
         <CardContent className="space-y-2">
@@ -1723,7 +1606,7 @@ export default function DashboardPageClient() {
                 const medianDisplay =
                   medianCentsStr !== undefined && medianCentsStr !== null
                     ? formatUsdSafe(medianCentsStr)
-                    : "—";
+                    : "â€”";
                 const ledgerHref =
                   a?.entryId && selectedBusinessId
                     ? `/ledger?businessId=${encodeURIComponent(selectedBusinessId)}${
@@ -1739,8 +1622,8 @@ export default function DashboardPageClient() {
                         <div className="text-sm font-semibold text-foreground">{a.title ?? "Anomaly"}</div>
                         <div className="mt-0.5 text-[11px] text-foreground/70">{a.reason ?? ""}</div>
                         <div className="mt-0.5 text-[11px] text-muted-foreground">
-                          Baseline median: {medianDisplay} • Sample: {a?.baseline?.sample_size ?? "—"} • Confidence:{" "}
-                          {typeof a?.confidence === "number" ? Math.round(a.confidence * 100) + "%" : "—"}
+                          Baseline median: {medianDisplay} â€¢ Sample: {a?.baseline?.sample_size ?? "â€”"} â€¢ Confidence:{" "}
+                          {typeof a?.confidence === "number" ? Math.round(a.confidence * 100) + "%" : "â€”"}
                         </div>
                       </div>
                       {ledgerHref ? (
@@ -1750,7 +1633,7 @@ export default function DashboardPageClient() {
                           className="text-[11px] font-medium text-primary hover:underline shrink-0"
                           title="Open ledger to inspect this entry"
                         >
-                          View ledger →
+                          View ledger â†’
                         </Link>
                       ) : null}
                     </div>
@@ -1771,7 +1654,7 @@ export default function DashboardPageClient() {
             <Sparkles className="h-4 w-4 text-primary" />
             <CardTitle className="text-sm">Ask AI</CardTitle>
           </div>
-          {chatBusy ? <div className="text-[11px] text-muted-foreground">Thinking…</div> : null}
+          {chatBusy ? <div className="text-[11px] text-muted-foreground">Thinkingâ€¦</div> : null}
         </CHeader>
 
         <CardContent className="space-y-2">
@@ -1818,7 +1701,7 @@ export default function DashboardPageClient() {
           </div>
 
           <div className="text-[11px] text-muted-foreground">
-            Uses dashboard aggregates only • No ledger dump • Includes links in answers when possible
+            Uses dashboard aggregates only â€¢ No ledger dump â€¢ Includes links in answers when possible
           </div>
         </CardContent>
       </Card>
@@ -1866,7 +1749,7 @@ export default function DashboardPageClient() {
                               {fmtUsdAccountingFromCents(r.ending_cash_cents).text}
                             </span>
                           ) : (
-                            <span className="text-bb-text-subtle">—</span>
+                            <span className="text-bb-text-subtle">â€”</span>
                           )}
                         </div>
                       </div>
