@@ -1181,9 +1181,9 @@ export default function AppShellInner({ children }: { children: React.ReactNode 
       >
         {[
           { label: "Home", path: "/dashboard", needsAccountId: false, icon: <LayoutDashboard className={NAV_ICON_CLASS} /> },
-          { label: "Transactions", path: "/operations", needsAccountId: false, icon: <Activity className={NAV_ICON_CLASS} /> },
+          { label: "Transactions", path: "/ledger", needsAccountId: true, icon: <BookOpen className={NAV_ICON_CLASS} /> },
           { label: "Reconcile", path: "/reconcile", needsAccountId: true, icon: <GitMerge className={NAV_ICON_CLASS} /> },
-          { label: "Ledger", path: "/ledger", needsAccountId: true, icon: <BookOpen className={NAV_ICON_CLASS} /> },
+          { label: "Operations", path: "/operations", needsAccountId: false, icon: <Activity className={NAV_ICON_CLASS} /> },
         ].map((item) => {
           const active = pathname.startsWith(item.path);
           return (
