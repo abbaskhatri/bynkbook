@@ -1,7 +1,9 @@
 import {
-  checkRefsMatch,
+  extractCheckRefFromBankTransaction,
+  extractEntryRefFromEntry,
+  normalizeCheckRefForMatch,
   normalizeDesc,
-  tokenOverlap,
+  tokenSet,
   toBigIntSafe,
 } from "./helpers";
 
@@ -95,11 +97,13 @@ function entryDescription(entry: any) {
     .join(" ");
 }
 
-function hasDirectDescriptionMatch(bank: any, entry: any) {
-  const bankText = normalizeDesc(bankDescription(bank));
-  const entryText = normalizeDesc(String(entry?.payee ?? entry?.vendor_name ?? ""));
-  if (bankText.length < 4 || entryText.length < 4) return false;
-  return bankText.includes(entryText) || entryText.includes(bankText);
+function entryMatchFacts(entry: any) {
+  return {
+    day: Date.parse(`${entryDate(entry)}T00:00:00Z`) / 86_400_000,
+    reference: normalizeCheckRefForMatch(extractEntryRefFromEntry(entry)),
+    payee: normalizeDesc(String(entry?.payee ?? entry?.vendor_name ?? "")),
+    tokens: tokenSet(entryDescription(entry)),
+  };
 }
 
 function isPendingBank(bank: any) {
@@ -229,23 +233,37 @@ export function buildOneToOneSuggestions(args: {
   }
 
   const edgesByBankId = new Map<string, OneToOneEdge[]>();
+  const entryFacts = new Map<any, ReturnType<typeof entryMatchFacts>>();
   for (const bank of args.bankTransactions ?? []) {
     const bankId = recordId(bank);
     const postedDate = bankDate(bank);
     const amount = toBigIntSafe(bank?.amount_cents);
     if (!bankId || !postedDate || amount === 0n || isPendingBank(bank)) continue;
 
+    const candidates = entriesByAmount.get(amount.toString());
+    if (!candidates?.length) continue;
+    const day = Date.parse(`${postedDate}T00:00:00Z`) / 86_400_000;
+    const reference = normalizeCheckRefForMatch(extractCheckRefFromBankTransaction(bank));
+    const description = bankDescription(bank);
+    const bankText = normalizeDesc(description);
+    const tokens = tokenSet(description);
     const edges: OneToOneEdge[] = [];
-    for (const entry of entriesByAmount.get(amount.toString()) ?? []) {
-      const ledgerDate = entryDate(entry);
-      const postingLagDays = daysBetween(ledgerDate, postedDate);
-      if (postingLagDays === null) continue;
+    for (const entry of candidates) {
+      let facts = entryFacts.get(entry);
+      if (!facts) {
+        facts = entryMatchFacts(entry);
+        entryFacts.set(entry, facts);
+      }
+      const postingLagDays = day - facts.day;
+      if (!Number.isFinite(postingLagDays)) continue;
       const absDateDiffDays = Math.abs(postingLagDays);
-      const refMatch = checkRefsMatch(bank, entry);
+      const refMatch = !!reference && reference === facts.reference;
       const normalPostingWindow = postingLagDays >= -1 && postingLagDays <= REVIEW_MATCH_WINDOW_DAYS;
       const referencePostingWindow = refMatch && absDateDiffDays <= REFERENCE_MATCH_WINDOW_DAYS;
       if (!normalPostingWindow && !referencePostingWindow) continue;
 
+      let overlap = 0;
+      for (const token of tokens) if (facts.tokens.has(token) && ++overlap === 3) break;
       edges.push({
         bank,
         entry,
@@ -254,8 +272,8 @@ export function buildOneToOneSuggestions(args: {
         postingLagDays,
         absDateDiffDays,
         refMatch,
-        directDescriptionMatch: hasDirectDescriptionMatch(bank, entry),
-        textOverlap: Math.min(tokenOverlap(bankDescription(bank), entryDescription(entry)), 3),
+        directDescriptionMatch: bankText.length >= 4 && facts.payee.length >= 4 && (bankText.includes(facts.payee) || facts.payee.includes(bankText)),
+        textOverlap: overlap,
       });
     }
     if (edges.length > 0) edgesByBankId.set(bankId, edges.sort(compareEdges));

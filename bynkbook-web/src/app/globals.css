@@ -617,3 +617,30 @@
     scroll-behavior: auto !important;
   }
 }
+
+.planning-cell-label { display: none; }
+
+@media (max-width: 639px) {
+  .planning-budgets table.bb-spreadsheet-table {
+    display: block;
+    min-width: 0 !important;
+  }
+  .planning-budgets colgroup, .planning-budgets thead { display: none; }
+  .planning-budgets tbody { display: block; }
+  .planning-budgets .planning-budget-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: .5rem 1rem;
+    height: auto;
+    padding: .75rem;
+  }
+  .planning-budgets .planning-budget-row td {
+    height: auto;
+    border: 0;
+    padding: 0;
+    text-align: left;
+  }
+  .planning-budget-row td:first-child { align-self: center; font-weight: 600; }
+  .planning-budgets .planning-budget-row td:nth-child(even) { text-align: right; }
+  .planning-cell-label { display: block; font-size: .7rem; color: var(--bb-text-muted); }
+}

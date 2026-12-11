@@ -1,3 +1,4 @@
+import { planningCents, planningMonth } from "./lib/planningValues";
 import { getPrisma } from "./lib/db";
 import { authorizeWrite } from "./lib/authz";
 import { logActivity } from "./lib/activityLog";
@@ -31,12 +32,6 @@ async function getMyRole(prisma: any, businessId: string, userId: string) {
 function canWrite(role: string | null) {
   const r = (role ?? "").toString().trim().toUpperCase();
   return r === "OWNER" || r === "ADMIN" || r === "BOOKKEEPER" || r === "ACCOUNTANT";
-}
-
-function requireMonth(v: any) {
-  const s = String(v ?? "").trim();
-  if (!/^\d{4}-\d{2}$/.test(s)) return null;
-  return s;
 }
 
 function monthStartYmd(month: string) {
@@ -106,57 +101,46 @@ export async function handler(event: any) {
 
     const catNameById = new Map<string, string>(cats.map((c: any) => [String(c.id), String(c.name)]));
 
-    // Compute progress = EXPENSE actual abs within [month_start .. month_end] (month-bounded v1)
-    const out: any[] = [];
-    for (const g of rows as any[]) {
-      const startMonth = String(g.month_start);
-      const endMonthInclusive = g.month_end ? String(g.month_end) : null;
-
-      const start = toUtcStart(monthStartYmd(startMonth));
-      const endExclusive = (() => {
-        const last = endMonthInclusive ?? startMonth;
-        const nm = nextMonth(last);
-        if (!nm) return null;
-        return toUtcStart(monthStartYmd(nm));
-      })();
-
-      if (!endExclusive) {
-        out.push({
-          ...g,
-          category_name: catNameById.get(String(g.category_id)) ?? "Category",
-          progress_cents: "0",
-        });
-        continue;
-      }
-
-      const agg = await prisma.entry.aggregate({
+    // Goals sharing a reporting window can share a single grouped expense query.
+    const windows = new Map<string, Set<string>>();
+    for (const goal of rows) {
+      const end = goal.month_end ?? goal.month_start;
+      if (!planningMonth(goal.month_start) || !planningMonth(end)) continue;
+      const key = `${goal.month_start}/${end}`;
+      const categories = windows.get(key) ?? new Set<string>();
+      categories.add(goal.category_id);
+      windows.set(key, categories);
+    }
+    const progress = new Map<string, bigint>();
+    for (const [window, categories] of windows) {
+      const [start, end] = window.split("/");
+      const totals = await prisma.entry.groupBy({
+        by: ["category_id"],
         where: {
           business_id: biz,
           deleted_at: null,
           type: "EXPENSE",
-          category_id: String(g.category_id),
-          date: { gte: start, lt: endExclusive },
+          category_id: { in: Array.from(categories) },
+          date: {
+            gte: toUtcStart(monthStartYmd(start)),
+            lt: toUtcStart(monthStartYmd(nextMonth(end)!)),
+          },
         },
         _sum: { amount_cents: true },
       });
-
-      const sum = (agg?._sum?.amount_cents ?? 0n) as bigint; // negative
-      const abs = sum < 0n ? -sum : sum;
-
-      out.push({
-        id: String(g.id),
-        name: String(g.name),
-        category_id: String(g.category_id),
-        category_name: catNameById.get(String(g.category_id)) ?? "Category",
-        month_start: startMonth,
-        month_end: endMonthInclusive,
-        target_cents: (g.target_cents ?? 0n).toString(),
-        status: String(g.status),
-        progress_cents: abs.toString(), // positive abs
-        created_at: String(g.created_at),
-        updated_at: String(g.updated_at),
-      });
+      for (const total of totals) {
+        const sum = total._sum.amount_cents ?? 0n;
+        progress.set(`${window}/${total.category_id}`, sum < 0n ? -sum : sum);
+      }
     }
+    const out = rows.map((goal) => ({
+      ...goal,
+      target_cents: String(goal.target_cents),
+      category_name: catNameById.get(goal.category_id) ?? "Category",
+      progress_cents: String(progress.get(`${goal.month_start}/${goal.month_end ?? goal.month_start}/${goal.category_id}`) ?? 0n),
+      created_at: String(goal.created_at),
+      updated_at: String(goal.updated_at),
+    }));
 
     return json(200, { ok: true, rows: out });
   }
@@ -195,18 +179,18 @@ export async function handler(event: any) {
 
     const name = String(body?.name ?? "").trim();
     const category_id = String(body?.category_id ?? "").trim();
-    const month_start = requireMonth(body?.month_start);
-    const month_end = body?.month_end == null || String(body?.month_end).trim() === "" ? null : requireMonth(body?.month_end);
+    const month_start = planningMonth(body?.month_start);
+    const month_end = body?.month_end == null || String(body?.month_end).trim() === "" ? null : planningMonth(body?.month_end);
     const status = String(body?.status ?? "ACTIVE").trim().toUpperCase();
-    const targetNum = Number(body?.target_cents);
+    const target_cents = planningCents(body?.target_cents);
 
     if (!name) return json(400, { ok: false, error: "name is required" });
     if (!category_id) return json(400, { ok: false, error: "category_id is required" });
     if (!month_start) return json(400, { ok: false, error: "month_start is required (YYYY-MM)" });
     if (month_end === null && body?.month_end) return json(400, { ok: false, error: "month_end must be YYYY-MM" });
-    if (!Number.isFinite(targetNum)) return json(400, { ok: false, error: "target_cents must be a number" });
+    if (target_cents === null) return json(400, { ok: false, error: "target_cents must be nonnegative integer cents" });
 
-    const target_cents = BigInt(Math.max(0, Math.trunc(targetNum)));
+    if (month_end && month_end < month_start) return json(400, { ok: false, error: "month_end precedes month_start" });
 
     if (!(status === "ACTIVE" || status === "PAUSED" || status === "ARCHIVED")) {
       return json(400, { ok: false, error: "status must be ACTIVE|PAUSED|ARCHIVED" });
@@ -293,9 +277,9 @@ export async function handler(event: any) {
     }
 
     if (body?.target_cents != null) {
-      const targetNum = Number(body.target_cents);
-      if (!Number.isFinite(targetNum)) return json(400, { ok: false, error: "target_cents must be a number" });
-      patch.target_cents = BigInt(Math.max(0, Math.trunc(targetNum)));
+      const target_cents = planningCents(body.target_cents);
+      if (target_cents === null) return json(400, { ok: false, error: "target_cents must be nonnegative integer cents" });
+      patch.target_cents = target_cents;
     }
 
     if (body?.category_id != null) {
@@ -310,7 +294,7 @@ export async function handler(event: any) {
     }
 
     if (body?.month_start != null) {
-      const ms = requireMonth(body.month_start);
+      const ms = planningMonth(body.month_start);
       if (!ms) return json(400, { ok: false, error: "month_start must be YYYY-MM" });
       patch.month_start = ms;
     }
@@ -318,7 +302,7 @@ export async function handler(event: any) {
     if (body?.month_end !== undefined) {
       if (body.month_end == null || String(body.month_end).trim() === "") patch.month_end = null;
       else {
-        const me = requireMonth(body.month_end);
+        const me = planningMonth(body.month_end);
         if (!me) return json(400, { ok: false, error: "month_end must be YYYY-MM" });
         patch.month_end = me;
       }
@@ -326,12 +310,24 @@ export async function handler(event: any) {
 
     patch.updated_at = new Date();
 
+    if (patch.month_start && patch.month_end && patch.month_end < patch.month_start) {
+      return json(400, { ok: false, error: "month_end precedes month_start" });
+    }
+    // Compare against the other stored boundary in the same write when editing only one month.
+    const dateGuard = patch.month_start && patch.month_end === undefined
+      ? { OR: [{ month_end: null }, { month_end: { gte: patch.month_start } }] }
+      : patch.month_end && !patch.month_start ? { month_start: { lte: patch.month_end } } : {};
     const updated = await prisma.goal.updateMany({
-      where: { id: gid, business_id: biz },
+      where: { id: gid, business_id: biz, ...dateGuard },
       data: patch,
     });
 
-    if (updated.count === 0) return json(404, { ok: false, error: "Goal not found" });
+    if (updated.count === 0) {
+      if (Object.keys(dateGuard).length && await prisma.goal.findFirst({ where: { id: gid, business_id: biz }, select: { id: true } })) {
+        return json(400, { ok: false, error: "month_end precedes month_start" });
+      }
+      return json(404, { ok: false, error: "Goal not found" });
+    }
 
     await logActivity(prisma, {
       businessId: biz,

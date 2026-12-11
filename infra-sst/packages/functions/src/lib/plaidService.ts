@@ -1,5 +1,5 @@
 import { getPrisma } from "./db";
-import { Products, CountryCode } from "plaid";
+import { Products, CountryCode, PersonalFinanceCategoryVersion } from "plaid";
 import type { TransactionsGetRequest, TransactionsSyncRequest } from "plaid";
 import { getPlaidClient } from "./plaidClient";
 import { encryptAccessToken, decryptAccessToken } from "./plaidCrypto";
@@ -244,7 +244,8 @@ function canonicalPlaidReplayValue(value: any): any {
 function plaidReplayFingerprint(value: any) {
   if (!value || typeof value !== "object") return null;
   return createHash("sha256")
-    .update(JSON.stringify(canonicalPlaidReplayValue(value)))
+    // Plaid can recategorize the same statement transaction between taxonomy versions.
+    .update(JSON.stringify(canonicalPlaidReplayValue({ ...value, personal_finance_category: undefined })))
     .digest("hex");
 }
 
@@ -2502,8 +2503,11 @@ export async function syncTransactions(params: {
           access_token: accessToken,
           cursor: cursor ?? undefined,
           count: 500,
+          options: {
+            personal_finance_category_version: PersonalFinanceCategoryVersion.V2,
+            ...(cursorScope === "account" ? { account_id: plaidAccountId } : {}),
+          },
         };
-        if (cursorScope === "account") request.options = { account_id: plaidAccountId };
         return await plaid.transactionsSync(request);
       } catch (e: any) {
         if (isPlaidMutationDuringPagination(e)) throw e;
@@ -2595,6 +2599,7 @@ export async function syncTransactions(params: {
           end_date: snapshotAuditEndDate,
           options: {
             account_ids: [plaidAccountId],
+            personal_finance_category_version: PersonalFinanceCategoryVersion.V2,
             count: SNAPSHOT_PAGE_SIZE,
             offset: page * SNAPSHOT_PAGE_SIZE,
           },
@@ -2699,7 +2704,7 @@ export async function syncTransactions(params: {
     const incomingByFingerprint = new Map<string, any[]>();
     const legacyByFingerprint = new Map<string, any[]>();
 
-    for (const transaction of drainedUpserts) {
+    for (const transaction of legacyReplayRows.length ? drainedUpserts : []) {
       const fingerprint = plaidReplayFingerprint(transaction);
       const incomingPlaidId = String(transaction?.transaction_id ?? "").trim();
       if (!fingerprint || !incomingPlaidId) continue;

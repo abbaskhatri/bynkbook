@@ -8,9 +8,6 @@ import {
   ArrowRight,
   ArrowRightLeft,
   BrainCircuit,
-  CalendarCheck2,
-  CheckCircle2,
-  CircleAlert,
   Landmark,
   RefreshCw,
   TrendingUp,
@@ -27,6 +24,7 @@ import { useBusinesses } from "@/lib/queries/useBusinesses";
 import { applyTransferPair, getOperationsOverview, type OperationsBankAccount, type TransferCandidate } from "@/lib/api/operations";
 import { plaidSync } from "@/lib/api/plaid";
 import { formatUsdSafe, toBigIntSafe } from "@/lib/money";
+import { CloseChecklist } from "./close-checklist";
 import { describeOperationsBalance } from "@/lib/operationsBalance";
 import { isPlaidSyncPending, waitForPlaidSyncCompletion } from "@/lib/plaidSyncMonitor";
 
@@ -257,9 +255,6 @@ export default function OperationsPageClient() {
     autoRefreshScopesRef.current.add(scope);
     refreshBankData({ automatic: true, refreshTransactions: false });
   }, [businessId, data, refreshBankDataMutation.isPending, refreshBankData]);
-  const closeBlockerTotal = data
-    ? Object.values(data.close_readiness.blockers).reduce((sum, count) => sum + Number(count ?? 0), 0)
-    : 0;
   const forecastEnding = data?.forecast.weeks.at(-1)?.ending_cash_cents ?? data?.forecast.starting_cash_cents ?? "0";
   const highestForecastAbs = useMemo(
     () => Math.max(1, ...(data?.forecast.weeks ?? []).map((row) => Math.abs(Number(row.net_cents ?? 0)))),
@@ -272,7 +267,6 @@ export default function OperationsPageClient() {
         <PageHeader
           icon={<TrendingUp className="h-4 w-4" />}
           title="Financial operations"
-          subtitle="One review surface for bank health, close readiness, recurring cash expectations, category learning, and transfer pairs."
           right={
             <Button
               variant="outline"
@@ -307,14 +301,8 @@ export default function OperationsPageClient() {
         </div>
       ) : data ? (
         <>
-          <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Operations summary">
-            <StatCard
-              icon={data.close_readiness.ready ? <CheckCircle2 className="h-4 w-4" /> : <CircleAlert className="h-4 w-4" />}
-              label="Month-end readiness"
-              value={data.close_readiness.ready ? "Ready" : `${closeBlockerTotal} blockers`}
-              meta={data.close_readiness.ready ? "No operational blockers detected." : "Review before closing the period."}
-              tone={data.close_readiness.ready ? "good" : "warning"}
-            />
+          <CloseChecklist overview={data} businessId={String(businessId)} />
+          <section className="grid grid-cols-1 gap-3 sm:grid-cols-3" aria-label="Operations summary">
             <StatCard
               icon={<Landmark className="h-4 w-4" />}
               label="Bank connection health"
@@ -338,7 +326,7 @@ export default function OperationsPageClient() {
             />
           </section>
 
-          <section className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(340px,0.55fr)]">
+          <section className="min-w-0" id="bank-health">
             <Card className="min-w-0">
               <CardHeader className="border-b border-bb-border">
                 <CardTitle className="flex items-center gap-2"><Landmark className="h-4 w-4 text-primary" />Bank connection health</CardTitle>
@@ -389,23 +377,6 @@ export default function OperationsPageClient() {
               </CardContent>
             </Card>
 
-            <Card>
-              <CardHeader className="border-b border-bb-border">
-                <CardTitle className="flex items-center gap-2"><CalendarCheck2 className="h-4 w-4 text-primary" />Close command center</CardTitle>
-                <CardDescription>Operational blockers that should be resolved before locking a period.</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                {Object.entries(data.close_readiness.blockers).map(([key, value]) => (
-                  <div key={key} className="flex min-h-9 items-center justify-between gap-3 rounded-md border border-bb-border-muted px-3 py-2">
-                    <span className="text-xs capitalize text-bb-text-muted">{key.replace(/_/g, " ")}</span>
-                    <StatusPill tone={value ? "warning" : "good"}>{value}</StatusPill>
-                  </div>
-                ))}
-                <Button asChild className="mt-2 w-full">
-                  <Link href={`/closed-periods?businessId=${encodeURIComponent(String(businessId))}`}>Open close workflow <ArrowRight className="h-4 w-4" /></Link>
-                </Button>
-              </CardContent>
-            </Card>
           </section>
 
           <section className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.75fr)]">

@@ -94,18 +94,16 @@ export function calculateCashRunway(params: {
     (sum, row) => sum + (row.expenseCents < 0n ? -row.expenseCents : row.expenseCents),
     0n
   );
-  const averageExpense = expenseTotal / BigInt(completed.length);
   const cash = toBigInt(params.cashBalanceCents);
 
-  if (averageExpense <= 0n) return { display: "—", tooltip: "No expenses in the last three completed months." };
+  if (expenseTotal <= 0n) return { display: "—", tooltip: "No expenses in the last three completed months." };
   if (cash <= 0n) return { display: "0.0 months", tooltip: "Runway: 0.0 months" };
 
-  const months = Number(cash) / Number(averageExpense);
-  if (!Number.isFinite(months)) return { display: "—", tooltip: null as string | null };
-
-  const rounded = Math.round(months * 10) / 10;
+  // Round the ratio once. Rounding the monthly average first loses fractional cents.
+  const tenths = (cash * BigInt(completed.length) * 10n + expenseTotal / 2n) / expenseTotal;
+  const months = `${tenths / 10n}.${tenths % 10n} months`;
   return {
-    display: rounded > 24 ? "24+ months" : `${rounded.toFixed(1)} months`,
-    tooltip: rounded > 24 ? `Runway: ${rounded.toFixed(1)} months (display capped)` : `Runway: ${rounded.toFixed(1)} months`,
+    display: tenths > 240n ? "24+ months" : months,
+    tooltip: `Runway: ${months}${tenths > 240n ? " (display capped)" : ""}`,
   };
 }

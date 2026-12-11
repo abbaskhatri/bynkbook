@@ -41,27 +41,10 @@ function ymAdd(month: string, delta: number): string {
   return `${y}-${m}`;
 }
 
-import { formatUsdSafe } from "@/lib/money";
-
-// Planning always displays absolute value (no sign indicator) — preserved.
-function formatUsdFromCents(raw: unknown) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return "$0.00";
-  return formatUsdSafe(Math.abs(n));
-}
+import { formatUsd, formatUsdSafe, parsePlanningAmount, toBigIntSafe } from "@/lib/money";
 
 function centsToInput(raw: string) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return "0.00";
-  return (n / 100).toFixed(2);
-}
-
-function inputToCents(raw: string) {
-  const cleaned = String(raw ?? "").replace(/[^0-9.]/g, "");
-  if (!cleaned) return 0;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return 0;
-  return Math.max(0, Math.round(n * 100));
+  return formatUsd(toBigIntSafe(raw), { dollarSign: false }).replaceAll(",", "");
 }
 
 export default function PlanningPageClient() {
@@ -106,7 +89,17 @@ export default function PlanningPageClient() {
     if (!sp.get("businessId")) router.replace(`/planning?businessId=${selectedBusinessId}`);
   }, [businessesQ.isLoading, selectedBusinessId, router, sp]);
 
+  return <PlanningWorkspace key={selectedBusinessId ?? ""} {...{ businessesQ, selectedBusinessId, canWrite, noWriteTitle }} />;
+}
+
+function PlanningWorkspace({ businessesQ, selectedBusinessId, canWrite, noWriteTitle }: {
+  businessesQ: ReturnType<typeof useBusinesses>;
+  selectedBusinessId: string | null;
+  canWrite: boolean;
+  noWriteTitle: string;
+}) {
   const [tab, setTab] = useState<TabKey>("budgets");
+  const [goalsRequested, setGoalsRequested] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
 
   function retryPlanning() {
@@ -123,14 +116,17 @@ export default function PlanningPageClient() {
   const [saving, setSaving] = useState(false);
   const [budgetsErr, setBudgetsErr] = useState<string | null>(null);
 
-  const budgetsDirty = useMemo(() => {
-    for (const r of budgetRows) {
-      const draft = draftByCatId[r.category_id];
-      if (draft == null) continue;
-      const cents = inputToCents(draft);
-      if (String(cents) !== String(r.budget_cents)) return true;
+  const { budgetsDirty, invalidBudget } = useMemo(() => {
+    let budgetsDirty = false;
+    let invalidBudget = false;
+    for (const row of budgetRows) {
+      const draft = draftByCatId[row.category_id];
+      if (draft == null || draft === centsToInput(row.budget_cents)) continue;
+      const cents = parsePlanningAmount(draft);
+      if (cents === null) invalidBudget = true;
+      if (String(cents) !== row.budget_cents) budgetsDirty = true;
     }
-    return false;
+    return { budgetsDirty, invalidBudget };
   }, [budgetRows, draftByCatId]);
 
   useEffect(() => {
@@ -171,7 +167,9 @@ export default function PlanningPageClient() {
       const updates = budgetRows
         .map((r) => {
           const draft = draftByCatId[r.category_id] ?? centsToInput(r.budget_cents);
-          const cents = inputToCents(draft);
+          if (draft === centsToInput(r.budget_cents)) return null;
+          const cents = parsePlanningAmount(draft);
+          if (cents === null) throw new Error(`Enter a valid USD budget for ${r.category_name}.`);
           if (String(cents) === String(r.budget_cents)) return null;
           return { category_id: r.category_id, budget_cents: cents };
         })
@@ -189,7 +187,10 @@ export default function PlanningPageClient() {
       const fresh = await getBudgets(selectedBusinessId, month);
       setBudgetRows(fresh.rows ?? []);
       const nextDraft: Record<string, string> = {};
-      for (const r of fresh.rows ?? []) nextDraft[r.category_id] = centsToInput(r.budget_cents);
+      const failedIds = new Set(failed.map((r) => r.category_id));
+      for (const r of fresh.rows ?? []) {
+        nextDraft[r.category_id] = failedIds.has(r.category_id) ? draftByCatId[r.category_id] : centsToInput(r.budget_cents);
+      }
       setDraftByCatId(nextDraft);
     } catch (e: any) {
       setBudgetsErr(appErrorMessageOrNull(e) ?? "Something went wrong. Try again.");
@@ -213,7 +214,7 @@ export default function PlanningPageClient() {
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
-    if (!selectedBusinessId) return;
+    if (!selectedBusinessId || !goalsRequested) return;
 
     let alive = true;
     (async () => {
@@ -227,7 +228,7 @@ export default function PlanningPageClient() {
         if (!alive) return;
         setCategories(cats.rows ?? []);
         setGoalRows(goals.rows ?? []);
-        if (!createCategoryId && (cats.rows?.[0]?.id ?? "")) setCreateCategoryId(String(cats.rows?.[0]?.id ?? ""));
+        setCreateCategoryId((id) => cats.rows?.some((c) => c.id === id) ? id : cats.rows?.[0]?.id ?? "");
       } catch (e: any) {
         if (!alive) return;
         setCategories([]);
@@ -241,8 +242,7 @@ export default function PlanningPageClient() {
     return () => {
       alive = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBusinessId, reloadToken]);
+  }, [selectedBusinessId, reloadToken, goalsRequested]);
 
   const goalsKpi = useMemo(() => {
     const total = goalRows.length;
@@ -261,7 +261,10 @@ export default function PlanningPageClient() {
     if (!createCategoryId) return setGoalsErr("Category is required.");
     if (!/^\d{4}-\d{2}$/.test(createMonthStart)) return setGoalsErr("Start month must be YYYY-MM.");
     if (createMonthEnd && !/^\d{4}-\d{2}$/.test(createMonthEnd)) return setGoalsErr("End month must be YYYY-MM.");
-    const target_cents = inputToCents(createTarget);
+    const target_cents = parsePlanningAmount(createTarget);
+
+    if (target_cents === null) return setGoalsErr("Enter a nonnegative USD target with up to two decimal places.");
+    if (createMonthEnd && createMonthEnd < createMonthStart) return setGoalsErr("End month must be on or after the start month.");
 
     setCreating(true);
     try {
@@ -304,7 +307,7 @@ export default function PlanningPageClient() {
                 <Button
                   type="button"
                   className="h-7 px-3 text-xs"
-                  disabled={!canWrite || !budgetsDirty || saving || budgetsLoading}
+                  disabled={!canWrite || !budgetsDirty || invalidBudget || saving || budgetsLoading}
                   onClick={onSaveBudgets}
                   title={!canWrite ? noWriteTitle : undefined}
                 >
@@ -314,8 +317,8 @@ export default function PlanningPageClient() {
                 <Button
                   type="button"
                   className="h-7 px-3 text-xs"
-                  onClick={() => setCreateOpen(true)}
-                  disabled={!selectedBusinessId || !canWrite}
+                  onClick={() => { setGoalsErr(null); setCreateOpen(true); }}
+                  disabled={!selectedBusinessId || !canWrite || goalsLoading}
                   title={!canWrite ? noWriteTitle : undefined}
                 >
                   New goal
@@ -337,7 +340,11 @@ export default function PlanningPageClient() {
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setTab(t.key as TabKey)}
+                aria-pressed={tab === t.key}
+                onClick={() => {
+                  setTab(t.key as TabKey);
+                  if (t.key === "goals") setGoalsRequested(true);
+                }}
                 className={tabButtonClass(tab === t.key)}
               >
                 {t.label}
@@ -353,11 +360,11 @@ export default function PlanningPageClient() {
           {tab === "budgets" ? (
             <div className="flex items-center gap-2">
               <div className="text-xs text-bb-text-muted">Month</div>
-              <Button type="button" variant="outline" className="h-7 w-7 px-0" onClick={() => setMonth((m) => ymAdd(m, -1))} title="Previous month">
+              <Button type="button" variant="outline" className="h-7 w-7 px-0" disabled={saving} onClick={() => setMonth((m) => ymAdd(m, -1))} title="Previous month">
                 <ChevronLeft className="h-5 w-5" />
               </Button>
               <div className="text-xs text-bb-text tabular-nums">{month}</div>
-              <Button type="button" variant="outline" className="h-7 w-7 px-0" onClick={() => setMonth((m) => ymAdd(m, 1))} title="Next month">
+              <Button type="button" variant="outline" className="h-7 w-7 px-0" disabled={saving} onClick={() => setMonth((m) => ymAdd(m, 1))} title="Next month">
                 <ChevronRight className="h-4 w-4" />
               </Button>
               <div className="ml-2 text-[11px] text-bb-text-muted">Expense budgets only</div>
@@ -410,7 +417,7 @@ export default function PlanningPageClient() {
 
       {/* Content */}
       {tab === "budgets" ? (
-        <div className="overflow-hidden rounded-xl border border-bb-border bg-bb-surface-card shadow-sm">
+        <div className="planning-budgets overflow-hidden rounded-xl border border-bb-border bg-bb-surface-card shadow-sm">
           {budgetsErr ? <div className="px-3 py-2 text-xs text-bb-status-danger-fg border-b border-bb-border">{budgetsErr}</div> : null}
 
           <LedgerTableShell
@@ -448,29 +455,37 @@ export default function PlanningPageClient() {
                   <>
                     {budgetRows.map((r) => {
                       const draft = draftByCatId[r.category_id] ?? centsToInput(r.budget_cents);
-                      const budgetCents = inputToCents(draft);
-                      const actualCents = Number(r.actual_cents ?? 0);
-                      const remaining = Math.max(0, budgetCents - actualCents);
+                      const budgetCents = draft === centsToInput(r.budget_cents) ? toBigIntSafe(r.budget_cents) : parsePlanningAmount(draft);
+                      const remaining = budgetCents === null ? null : BigInt(budgetCents) - toBigIntSafe(r.actual_cents);
 
                       return (
-                        <tr key={r.category_id} className="h-9 border-b border-bb-border-muted">
+                        <tr key={r.category_id} className="planning-budget-row h-9 border-b border-bb-border-muted">
                           <td className="px-3 text-sm truncate">{r.category_name}</td>
 
                           <td className="px-3 text-sm text-right tabular-nums">
+                            <span className="planning-cell-label">Budgeted</span>
                             <input
                               value={draft}
+                              aria-invalid={budgetCents === null}
                               aria-label={`Monthly budget for ${r.category_name}, in USD`}
                               onChange={(e) => setDraftByCatId((m) => ({ ...m, [r.category_id]: e.target.value }))}
                               className={inputH7 + " w-[120px] text-right tabular-nums"}
                               inputMode="decimal"
-                              disabled={!canWrite}
+                              disabled={!canWrite || saving}
                               title={!canWrite ? noWriteTitle : undefined}
                             />
                           </td>
 
-                          <td className="px-3 text-sm text-right tabular-nums text-bb-text">{formatUsdFromCents(r.actual_cents)}</td>
+                          <td className="px-3 text-sm text-right tabular-nums text-bb-text"><span className="planning-cell-label">Actual</span>{formatUsdSafe(r.actual_cents)}</td>
 
-                          <td className="px-3 text-sm text-right tabular-nums font-medium">{formatUsdFromCents(remaining)}</td>
+                          <td className="px-3 text-sm text-right tabular-nums font-medium">
+                            <span className="planning-cell-label">Remaining</span>
+                            {remaining === null ? (
+                              <span className="text-xs text-bb-status-danger-fg">Enter a valid amount</span>
+                            ) : remaining < 0n ? (
+                              <span className="text-bb-status-danger-fg">{formatUsd(-remaining)} over</span>
+                            ) : formatUsd(remaining)}
+                          </td>
                         </tr>
                       );
                     })}
@@ -520,8 +535,8 @@ export default function PlanningPageClient() {
                           <td className="px-3 text-sm truncate font-medium">{g.name}</td>
                           <td className="px-3 text-sm truncate text-bb-text">{g.category_name}</td>
                           <td className="px-3 text-center text-xs text-bb-text-muted">{months}</td>
-                          <td className="px-3 text-sm text-right tabular-nums">{formatUsdFromCents(g.target_cents)}</td>
-                          <td className="px-3 text-sm text-right tabular-nums">{formatUsdFromCents(g.progress_cents)}</td>
+                          <td className="px-3 text-sm text-right tabular-nums">{formatUsdSafe(g.target_cents)}</td>
+                          <td className="px-3 text-sm text-right tabular-nums">{formatUsdSafe(g.progress_cents)}</td>
                         </tr>
                       );
                     })}
@@ -550,6 +565,7 @@ export default function PlanningPageClient() {
         }
       >
         <div className="space-y-3">
+          {goalsErr && <p role="alert" className="text-sm text-bb-status-danger-fg">{goalsErr}</p>}
           <div className="space-y-1">
             <div className="text-[11px] text-bb-text-muted">Name</div>
             <Input value={createName} onChange={(e) => setCreateName(e.target.value)} className="h-8" placeholder="e.g. Keep Marketing under $2,000" aria-label="Goal name" />
@@ -574,11 +590,11 @@ export default function PlanningPageClient() {
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <div className="text-[11px] text-bb-text-muted">Start month (YYYY-MM)</div>
-              <Input value={createMonthStart} onChange={(e) => setCreateMonthStart(e.target.value)} className="h-8" aria-label="Start month (YYYY-MM)" />
+              <Input type="month" value={createMonthStart} onChange={(e) => setCreateMonthStart(e.target.value)} className="h-8" aria-label="Start month (YYYY-MM)" />
             </div>
             <div className="space-y-1">
               <div className="text-[11px] text-bb-text-muted">End month (optional)</div>
-              <Input value={createMonthEnd} onChange={(e) => setCreateMonthEnd(e.target.value)} className="h-8" placeholder="YYYY-MM" aria-label="End month, optional (YYYY-MM)" />
+              <Input type="month" value={createMonthEnd} onChange={(e) => setCreateMonthEnd(e.target.value)} className="h-8" placeholder="YYYY-MM" aria-label="End month, optional (YYYY-MM)" />
             </div>
           </div>
 

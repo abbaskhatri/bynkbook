@@ -38,6 +38,7 @@ import { InlineBanner } from "@/components/app/inline-banner";
 import { EmptyStateCard } from "@/components/app/empty-state";
 import { appErrorMessageOrNull } from "@/lib/errors/app-error";
 import { CategoryCombobox } from "@/components/categories/category-combobox";
+import { bankDisplayName, bankSearchText } from "@/lib/reconcile/bankDescription";
 import { MobileRecordList } from "@/components/mobile/mobile-record-list";
 import { FinancialRecordRow } from "@/components/mobile/financial-record-row";
 
@@ -2901,7 +2902,7 @@ export default function ReconcilePageClient() {
   const bankUnmatchedAllList = useMemo(() => {
     const out: any[] = [];
     for (const t of bankTxSorted) {
-      const hay = `${String(t.posted_date ?? "")} ${String(t.name ?? "")} ${String(t.amount_cents ?? "")}`;
+      const hay = bankSearchText(t);
       if (!matchesRowSearch(hay)) continue;
 
       const id = String(t.id ?? "");
@@ -2926,7 +2927,7 @@ export default function ReconcilePageClient() {
   const bankMatchedList = useMemo(() => {
     const out: any[] = [];
     for (const t of bankTxNewestFirst) {
-      const hay = `${String(t.posted_date ?? "")} ${String(t.name ?? "")} ${String(t.amount_cents ?? "")}`;
+      const hay = bankSearchText(t);
       if (!matchesRowSearch(hay)) continue;
 
       const id = String(t.id ?? "");
@@ -3013,7 +3014,7 @@ export default function ReconcilePageClient() {
     let m = 0;
     let pending = 0;
     for (const t of bankTxSorted) {
-      const hay = `${String(t.posted_date ?? "")} ${String(t.name ?? "")} ${String(t.amount_cents ?? "")}`;
+      const hay = bankSearchText(t);
       if (!matchesRowSearch(hay)) continue;
 
       const id = String(t.id ?? "");
@@ -3994,7 +3995,9 @@ const displayBankActiveList = useMemo(() => {
 
             const amt = t ? toBigIntSafe(t.amount_cents) : 0n;
             const dateStr = t?.posted_date ? isoToYmd(String(t.posted_date)) : "—";
-            const desc = (t?.name ?? "").toString().trim() || "—";
+            const desc = t ? bankDisplayName(t) : "—";
+            const statement = String(t?.original_description || t?.name || "").trim();
+            const plaidCategory = String(t?.personal_finance_category_detailed || t?.personal_finance_category_primary || "").toLowerCase().replaceAll("_", " ");
             const bankAccount = accountLabelFor(t, selectedAccountName);
             const extractedRef = t ? extractCheckRefFromBankTransaction(t) : "";
 
@@ -4053,6 +4056,8 @@ const displayBankActiveList = useMemo(() => {
                         <div className="mt-1 line-clamp-2 text-sm font-semibold leading-5 text-bb-text" title={desc}>
                           {desc}
                         </div>
+                        {statement && statement !== desc && <p className="mt-1 break-words text-xs text-bb-text-muted">Statement description · {statement}</p>}
+                        {plaidCategory && <p className="mt-1 text-xs text-bb-text-muted">Plaid category · {plaidCategory}</p>}
                         {extractedRef ? (
                           <div className="mt-1 text-[11px] text-bb-text-muted">Ref {extractedRef}</div>
                         ) : null}
@@ -4366,7 +4371,7 @@ const displayBankActiveList = useMemo(() => {
               return (
                 <FinancialRecordRow
                   key={transactionId}
-                  title={(transaction?.name ?? "Bank transaction").toString().trim() || "Bank transaction"}
+                  title={bankDisplayName(transaction)}
                   amount={formatUsdFromCents(amount)}
                   date={ymdFromUnknownDate(transaction.posted_date)}
                   category={directionLabel(amount)}
@@ -5446,7 +5451,7 @@ const displayBankActiveList = useMemo(() => {
                           <td className={`${tdClass} text-center${deEmphasis}`}>{dateStr}</td>
                           <td className={`${tdClass} font-medium min-w-0${deEmphasis}`} title={String(t.name ?? "")}>
                             <div className="flex items-center gap-2 min-w-0">
-                              <span className={reconcileTextClampClass}>{t.name}</span>
+                              <span className={reconcileTextClampClass}>{bankDisplayName(t)}</span>
 
                               {hasVoidByBankTxnId.has(String(t.id)) ? (
                                 <button

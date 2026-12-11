@@ -883,7 +883,7 @@ export async function handler(event: any) {
 
     const rows: any[] = await prisma.$queryRaw`
       WITH payments AS (
-        SELECT e.id, e.date, e.payee, e.amount_cents
+        SELECT e.id, e.account_id, e.date, e.payee, e.amount_cents
         FROM entry e
         WHERE e.business_id = ${biz}::uuid
           AND e.vendor_id = ${vendorId}::uuid
@@ -913,7 +913,7 @@ AND (
                 'bill_id', b.id,
                 'invoice_date', b.invoice_date,
                 'memo', b.memo,
-                'applied_amount_cents', a.applied_amount_cents
+                'applied_amount_cents', a.applied_amount_cents::text
               )
               ORDER BY b.due_date ASC
             ) FILTER (WHERE b.id IS NOT NULL),
@@ -930,11 +930,14 @@ AND (
         p.id,
         p.date,
         p.payee,
+        p.account_id,
+        ck.check_number,
         p.amount_cents::bigint AS amount_cents,
         COALESCE(a.applied_cents, 0)::bigint AS applied_cents,
         (ABS(p.amount_cents::bigint) - COALESCE(a.applied_cents, 0)::bigint)::bigint AS unapplied_cents,
         COALESCE(a.applied_bills, '[]'::json) AS applied_bills
       FROM payments p
+      LEFT JOIN check_payment ck ON ck.entry_id = p.id AND ck.business_id = ${biz}::uuid AND ck.account_id = p.account_id
       LEFT JOIN applied a ON a.entry_id = p.id
       ORDER BY p.date DESC;
     `;
@@ -988,7 +991,9 @@ AND (
       },
       payments: (rows ?? []).map((r: any) => ({
         entry_id: String(r.id),
-        date: String(r.date ?? "").slice(0, 10),
+        date: serializeDateOnly(r.date),
+        account_id: r.account_id,
+        check_number: r.check_number ?? null,
         payee: String(r.payee ?? ""),
         amount_cents: String(r.amount_cents ?? 0),
         applied_cents: String(r.applied_cents ?? 0),
