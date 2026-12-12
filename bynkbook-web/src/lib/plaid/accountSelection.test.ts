@@ -8,6 +8,15 @@ import {
 } from "./accountSelection";
 
 describe("Plaid update-mode account retention", () => {
+  test("one matching mask cannot satisfy two existing ledgers", () => {
+    const required = [{ plaidAccountId: "a", mask: "1111" }, { plaidAccountId: "b", mask: "1111" }];
+    expect(missingRequiredPlaidAccount(required, [{ id: "b", mask: "1111" }])).toBe(required[0]);
+    const returned = [{ id: "replacement", mask: "1111" }, { id: "a", mask: "1111" }];
+    expect(missingRequiredPlaidAccount(required, returned)).toBeUndefined();
+    expect(splitPlaidAccountsByExistingMapping(returned, required).existing)
+      .toContainEqual({ account: returned[1], mapping: required[0] });
+  });
+
   test("accepts a replacement account id when mask and account identity are unchanged", () => {
     expect(plaidAccountSelectionMatches(
       { plaidAccountId: "old-id", mask: "1751", plaidType: "depository", plaidSubtype: "checking" },
