@@ -434,6 +434,20 @@ function ScopedPlaidConnectButton(props: Props) {
               : undefined,
           );
       setPreparedLinkContext(null);
+      if (!activeRef.current) return;
+      if (mode === "connect" && lt?.attachToExistingItem && lt?.authorizedTarget?.id) {
+        // Confirm the already-shared account locally without reopening bank consent.
+        setPendingPublicToken(null);
+        setPendingInstitution({ name: lt.institutionName });
+        setPendingAccounts([lt.authorizedTarget]);
+        setSelectedPlaidAccountId(lt.authorizedTarget.id);
+        setSelectedAdditionalPlaidAccountIds([]);
+        setPendingReconnectRepair(true);
+        setPendingRepairSourceAccountId(lt.repairSourceAccountId);
+        setPendingRelatedBynkbookAccounts(lt.relatedInstitutionAccounts ?? []);
+        setOpenSelect(true);
+        return;
+      }
       const linkToken = lt?.link_token;
       if (!linkToken) throw new Error("Failed to create link token");
 
@@ -549,7 +563,7 @@ function ScopedPlaidConnectButton(props: Props) {
                 setPendingPublicToken(null);
                 setPendingInstitution(institution);
                 setPendingAccounts(accounts);
-                setSelectedPlaidAccountId(targetAccount?.id ?? "");
+                setSelectedPlaidAccountId("");
                 // These accounts are already authorized on the shared Item.
                 // Existing BynkBook siblings are reused automatically; leave
                 // unmatched accounts opt-in so sequential connects do not
@@ -666,8 +680,8 @@ function ScopedPlaidConnectButton(props: Props) {
         throw new Error("Failed to prepare Plaid reconnect");
       }
       const options = Array.isArray(context?.options) ? context.options : [];
-      if (mode === "connect" && options.length === 1) {
-        setSelectedConnectionSourceId(String(options[0].sourceAccountId));
+      if (mode === "connect" && options.length) {
+        setSelectedConnectionSourceId(options.length === 1 ? String(options[0].sourceAccountId) : "");
       }
       setPreparedLinkContext(context);
       setOpenConfirm(true);
@@ -855,7 +869,7 @@ function ScopedPlaidConnectButton(props: Props) {
             <button
               type="button"
               className="h-8 px-3 text-xs rounded-md border border-primary/20 bg-primary/10 text-primary hover:bg-primary/15 disabled:opacity-50 inline-flex items-center gap-2"
-              disabled={!confirmed || busy || connecting}
+              disabled={!confirmed || busy || connecting || (mode === "connect" && !selectedConnectionSourceId)}
               onClick={async () => {
                 setOpenConfirm(false);
                 await launchPlaid();
@@ -886,7 +900,7 @@ function ScopedPlaidConnectButton(props: Props) {
         <div className="space-y-4">
           <div className="text-xs text-bb-text-muted">
             {pendingReconnectRepair
-              ? "Plaid consent is complete, but BynkBook could not identify this ledger safely. Confirm which returned bank account belongs to it."
+              ? "Confirm which shared bank account belongs to this ledger."
               : "Plaid consent is complete. Confirm which returned bank account belongs to this existing BynkBook ledger."}
           </div>
 
