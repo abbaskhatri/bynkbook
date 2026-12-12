@@ -1523,6 +1523,11 @@ export async function getStatus(params: { businessId: string; accountId: string;
   // Status is the app's active Plaid health probe: the local DB row is not enough
   // to prove the selected Plaid account still exists on the Item.
   const connRow = conn;
+  const probedMapping = {
+    business_id: businessId, account_id: accountId,
+    plaid_item_id: connRow.plaid_item_id, plaid_account_id: connRow.plaid_account_id,
+    updated_at: connRow.updated_at,
+  };
   let plaidAccountLive: boolean | null = null;
   let plaidHealthErrorCode: string | null = null;
   let plaidHealthErrorMessage: string | null = null;
@@ -1551,10 +1556,11 @@ export async function getStatus(params: { businessId: string; accountId: string;
     if (acct) {
       plaidAccountLive = true;
       const mask = acct?.mask ? String(acct.mask) : null;
-      const staleReconnectState = isReconnectRequiredStatus(connRow.status);
+      const pendingConsent = ["PENDING_DISCONNECT", "PENDING_EXPIRATION"].includes(String(connRow.error_code));
+      const staleReconnectState = !pendingConsent && isReconnectRequiredStatus(connRow.status);
       if ((mask && mask !== connRow.plaid_mask) || staleReconnectState) {
         await prisma.bankConnection.updateMany({
-          where: { business_id: businessId, account_id: accountId },
+          where: probedMapping,
           data: {
             ...(mask ? { plaid_mask: mask } : {}),
             ...(staleReconnectState
@@ -1575,7 +1581,7 @@ export async function getStatus(params: { businessId: string; accountId: string;
       plaidHealthErrorCode = "PLAID_ACCOUNT_MISSING";
       plaidHealthErrorMessage = "The selected bank account is no longer available from Plaid.";
       await prisma.bankConnection.updateMany({
-        where: { business_id: businessId, account_id: accountId },
+        where: probedMapping,
         data: {
           status: "PLAID_ACCOUNT_MISSING",
           error_code: plaidHealthErrorCode,
@@ -1594,7 +1600,7 @@ export async function getStatus(params: { businessId: string; accountId: string;
 
     if (isReconnectRequiredStatus(healthStatus)) {
       await prisma.bankConnection.updateMany({
-        where: { business_id: businessId, account_id: accountId },
+        where: probedMapping,
         data: {
           status: healthStatus,
           error_code: plaidHealthErrorCode,
@@ -1939,6 +1945,11 @@ export async function repairPlaidAccountMapping(params: {
 
   const repairedExistingAccounts: any[] = [];
   for (const reusable of reusableSiblings) {
+    if (reusable.connection.plaid_item_id === sourceConn.plaid_item_id &&
+        reusable.connection.plaid_account_id === reusable.plaidAccount.account_id) {
+      // The live-mapping update above already restored this sibling. Keep its sync cursor.
+      continue;
+    }
     databaseWrites.push(prisma.bankConnection.updateMany({
       where: {
         business_id: businessId,
@@ -2077,6 +2088,8 @@ export async function removeBankConnectionWithItemLifecycle(
     });
     if (!conn) return { itemRemoved: false, remainingItemConnections: 0 };
 
+    const originalItemId = conn.plaid_item_id;
+    const originalPlaidAccountId = conn.plaid_account_id;
     // Serialize lifecycle changes for every local mapping that shares an Item.
     await acquireTransactionAdvisoryLock(
       tx,
@@ -2087,6 +2100,9 @@ export async function removeBankConnectionWithItemLifecycle(
     });
     if (!conn) return { itemRemoved: false, remainingItemConnections: 0 };
 
+    if (conn.plaid_item_id !== originalItemId || conn.plaid_account_id !== originalPlaidAccountId) {
+      throw new Error("The bank connection changed. Refresh before disconnecting.");
+    }
     const itemConnections = await tx.bankConnection.count({
       where: { business_id: businessId, plaid_item_id: conn.plaid_item_id },
     });
@@ -2102,7 +2118,7 @@ export async function removeBankConnectionWithItemLifecycle(
     }
 
     await tx.bankConnection.deleteMany({
-      where: { business_id: businessId, account_id: accountId },
+      where: { business_id: businessId, account_id: accountId, plaid_item_id: originalItemId, plaid_account_id: originalPlaidAccountId },
     });
 
     return {
