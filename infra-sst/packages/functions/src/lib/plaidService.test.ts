@@ -272,6 +272,16 @@ describe("createLinkToken", () => {
     );
   });
 
+  test("reconnect on the original Item preserves every ledger, including siblings without institution metadata", async () => {
+    const sibling = { ...baseConn, account_id: "ledger-2", plaid_account_id: "savings", plaid_mask: "2222" };
+    const { mod } = await loadSyncTransactions({
+      prisma: { bankConnection: { findMany: vi.fn(async () => [baseConn, sibling]) } },
+    });
+    const res = await mod.createLinkToken({ businessId: "biz-1", accountId: "acct-1", userId: "u", mode: "update" });
+    expect(JSON.parse(res.body).requiredPreservedAccounts.map((row: any) => row.plaidAccountId))
+      .toEqual(["plaid-acct-1", "savings"]);
+  });
+
   test("reconnect uses a healthy same-institution sibling Item when the target Item is empty", async () => {
     const healthySibling = {
       ...baseConn,
@@ -433,7 +443,8 @@ describe("createLinkToken", () => {
     const { mod, plaid } = await loadSyncTransactions({
       plaid: {
         accountsGet: vi.fn(async () => ({
-          data: { accounts: [{ account_id: "plaid-frisco", mask: "1751" }] },
+          data: { accounts: [{ account_id: "plaid-frisco", mask: "1751" },
+            { account_id: "plaid-dallas", mask: "0358", type: "depository", subtype: "checking" }] },
         })),
       },
       prisma: {
@@ -469,6 +480,7 @@ describe("createLinkToken", () => {
       usingSharedItem: true,
       repairSourceAccountId: "acct-frisco",
       targetPlaidMask: "0358",
+      authorizedTarget: { id: "plaid-dallas", mask: "0358" },
       requiredPreservedAccounts: [{
         accountId: "acct-frisco",
         plaidAccountId: "plaid-frisco",
@@ -530,6 +542,26 @@ describe("Plaid balance semantics", () => {
 });
 
 describe("Plaid disconnect lifecycle", () => {
+  test("disconnecting one ledger sharing an Item retains the other ledger and its bank consent", async () => {
+    const tx = {
+      bankConnection: {
+        findFirst: vi.fn(async () => baseConn),
+        count: vi.fn(async () => 2),
+        deleteMany: vi.fn(async () => ({ count: 1 })),
+      },
+      $queryRawUnsafe: vi.fn(async () => []),
+    };
+    const { mod, plaid } = await loadSyncTransactions({
+      prisma: { $transaction: vi.fn(async (callback: any) => callback(tx)) },
+    });
+    const result = await mod.removeBankConnectionWithItemLifecycle({ $transaction: async (cb: any) => cb(tx) }, "biz-1", "acct-1");
+    expect(result).toEqual({ itemRemoved: false, remainingItemConnections: 1 });
+    expect(plaid.itemRemove).not.toHaveBeenCalled();
+    expect(tx.bankConnection.deleteMany).toHaveBeenCalledWith({
+      where: { business_id: "biz-1", account_id: "acct-1", plaid_item_id: "item-1", plaid_account_id: "plaid-acct-1" },
+    });
+  });
+
   test("removes the Plaid Item before deleting the final local mapping", async () => {
     const deleteMany = vi.fn(async () => ({ count: 1 }));
     const tx = {
@@ -2723,7 +2755,7 @@ describe("syncTransactions", () => {
       plaidAccountLive: true,
     });
     expect(prisma.bankConnection.updateMany).toHaveBeenCalledWith({
-      where: { business_id: "biz-1", account_id: "acct-1" },
+      where: { business_id: "biz-1", account_id: "acct-1", plaid_item_id: "item-1", plaid_account_id: "plaid-acct-1", updated_at: undefined },
       data: expect.objectContaining({
         status: "CONNECTED",
         error_code: null,
@@ -3277,6 +3309,24 @@ describe("handleWebhook", () => {
     expect(update.data.error_message).not.toContain("topsecret");
   });
 
+  test("account revocation affects only the named account on the shared Item", async () => {
+    const { res, prisma } = await callVerifiedWebhook({
+      webhook_type: "ITEM", webhook_code: "USER_ACCOUNT_REVOKED", item_id: "shared", account_id: "savings",
+    });
+    expect(res.statusCode).toBe(200);
+    expect(prisma.bankConnection.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { plaid_item_id: "shared", plaid_account_id: "savings" },
+    }));
+  });
+
+  test("an incomplete account revocation cannot mark the whole Item disconnected", async () => {
+    const { res, prisma } = await callVerifiedWebhook({
+      webhook_type: "ITEM", webhook_code: "USER_ACCOUNT_REVOKED", item_id: "shared",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(prisma.bankConnection.updateMany).not.toHaveBeenCalled();
+  });
+
   test("USER_PERMISSION_REVOKED marks reconnect-required without clearing transaction flags", async () => {
     const { res, prisma } = await callVerifiedWebhook({
       webhook_type: "ITEM",
@@ -3330,6 +3380,7 @@ describe("handleWebhook", () => {
 
     expect(res.statusCode).toBe(200);
     const update = (prisma.bankConnection.updateMany as any).mock.calls[0][0];
+    expect(update.where).toEqual({ plaid_item_id: "item-1", error_code: { in: ["ITEM_LOGIN_REQUIRED", "LOGIN_REQUIRED"] } });
     expect(update.data).toMatchObject({ status: "CONNECTED", error_code: null, error_message: null });
     expect(update.data).not.toHaveProperty("has_new_transactions");
   });
