@@ -542,6 +542,26 @@ describe("Plaid balance semantics", () => {
 });
 
 describe("Plaid disconnect lifecycle", () => {
+  test("disconnecting one ledger sharing an Item retains the other ledger and its bank consent", async () => {
+    const tx = {
+      bankConnection: {
+        findFirst: vi.fn(async () => baseConn),
+        count: vi.fn(async () => 2),
+        deleteMany: vi.fn(async () => ({ count: 1 })),
+      },
+      $queryRawUnsafe: vi.fn(async () => []),
+    };
+    const { mod, plaid } = await loadSyncTransactions({
+      prisma: { $transaction: vi.fn(async (callback: any) => callback(tx)) },
+    });
+    const result = await mod.removeBankConnectionWithItemLifecycle({ $transaction: async (cb: any) => cb(tx) }, "biz-1", "acct-1");
+    expect(result).toEqual({ itemRemoved: false, remainingItemConnections: 1 });
+    expect(plaid.itemRemove).not.toHaveBeenCalled();
+    expect(tx.bankConnection.deleteMany).toHaveBeenCalledWith({
+      where: { business_id: "biz-1", account_id: "acct-1", plaid_item_id: "item-1", plaid_account_id: "plaid-acct-1" },
+    });
+  });
+
   test("removes the Plaid Item before deleting the final local mapping", async () => {
     const deleteMany = vi.fn(async () => ({ count: 1 }));
     const tx = {
@@ -2735,7 +2755,7 @@ describe("syncTransactions", () => {
       plaidAccountLive: true,
     });
     expect(prisma.bankConnection.updateMany).toHaveBeenCalledWith({
-      where: { business_id: "biz-1", account_id: "acct-1" },
+      where: { business_id: "biz-1", account_id: "acct-1", plaid_item_id: "item-1", plaid_account_id: "plaid-acct-1", updated_at: undefined },
       data: expect.objectContaining({
         status: "CONNECTED",
         error_code: null,
