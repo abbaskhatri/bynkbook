@@ -65,9 +65,9 @@ export function missingRequiredPlaidAccount(
   requiredAccounts: RequiredPlaidAccount[],
   returnedAccounts: ReturnedPlaidAccount[],
 ) {
-  return requiredAccounts.find(
-    (required) => !returnedAccounts.some((returned) => plaidAccountSelectionMatches(required, returned)),
-  );
+  const matched = new Set(splitPlaidAccountsByExistingMapping(returnedAccounts, requiredAccounts)
+    .existing.map(({ mapping }) => mapping));
+  return requiredAccounts.find((required) => !matched.has(required));
 }
 
 export function splitPlaidAccountsByExistingMapping<T extends ReturnedPlaidAccount>(
@@ -75,23 +75,30 @@ export function splitPlaidAccountsByExistingMapping<T extends ReturnedPlaidAccou
   relatedAccounts: RelatedBynkbookAccount[],
 ) {
   const existing: Array<{ account: T; mapping: RelatedBynkbookAccount }> = [];
-  const unmatched: T[] = [];
-  const remainingMappings = [...relatedAccounts];
+  const remainingMappings = new Set(relatedAccounts);
+  const remainingAccounts = new Set(returnedAccounts);
 
+  // Reserve exact IDs before considering replacement IDs with the same mask.
   for (const account of returnedAccounts) {
-    const mappingIndex = remainingMappings.findIndex((related) =>
-      plaidAccountSelectionMatches(related, account),
-    );
-    if (mappingIndex < 0) {
-      unmatched.push(account);
-      continue;
+    const exact = relatedAccounts.find((row) => account.id && row.plaidAccountId === account.id);
+    if (exact && remainingMappings.delete(exact)) {
+      remainingAccounts.delete(account);
+      existing.push({ account, mapping: exact });
     }
+  }
 
-    const [mapping] = remainingMappings.splice(mappingIndex, 1);
+  for (const account of remainingAccounts) {
+    const candidates = [...remainingMappings].filter((row) => plaidAccountSelectionMatches(row, account));
+    if (candidates.length !== 1) continue;
+    const mapping = candidates[0];
+    const matches = [...remainingAccounts].filter((row) => plaidAccountSelectionMatches(mapping, row));
+    if (matches.length !== 1) continue;
+    remainingMappings.delete(mapping);
+    remainingAccounts.delete(account);
     existing.push({ account, mapping });
   }
 
-  return { existing, unmatched };
+  return { existing, unmatched: [...remainingAccounts] };
 }
 
 export function resolveTargetPlaidAccount<T extends ReturnedPlaidAccount>(params: {
