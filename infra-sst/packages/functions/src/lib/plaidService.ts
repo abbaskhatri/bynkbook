@@ -388,9 +388,8 @@ function plaidAccountIdentityMismatch(params: {
   }
 
   const changingPlaidAccount =
-    existingConnection?.plaid_account_id &&
-    String(existingConnection.plaid_account_id) !== String(selectedPlaidAccount?.account_id ?? "");
-  const storedMask = String(existingConnection?.plaid_mask ?? "").trim();
+    String(existingConnection?.plaid_account_id ?? "") !== String(selectedPlaidAccount?.account_id ?? "");
+  const storedMask = String(existingConnection?.plaid_mask ?? localAccount?.last4 ?? "").trim();
   const selectedMask = String(selectedPlaidAccount?.mask ?? "").trim();
   if (changingPlaidAccount && storedMask && selectedMask && storedMask !== selectedMask) {
     return "Selected Plaid account mask does not match the original connection";
@@ -442,7 +441,17 @@ async function findReusablePlaidSiblingMappings(params: {
     const liveId = String(plaidAccount?.account_id ?? "").trim();
     if (!liveId || liveId === params.primaryPlaidAccountId) continue;
     const liveMask = String(plaidAccount?.mask ?? "").trim();
-    if (!liveMask) continue;
+    const exact = siblings.filter((row: any) =>
+      String(row.plaid_account_id ?? "") === liveId && row.account_id !== params.primaryAccountId,
+    );
+    if (exact.length === 1 && !usedLocalAccountIds.has(String(exact[0].account_id))) {
+      reusable.push({ connection: exact[0], plaidAccount });
+      usedLocalAccountIds.add(String(exact[0].account_id));
+      continue;
+    }
+    if (!liveMask || params.livePlaidAccounts.filter((row: any) =>
+      String(row?.mask ?? "").trim() === liveMask,
+    ).length !== 1) continue;
 
     const candidates = siblings.filter((connection: any) => {
       const localId = String(connection?.account_id ?? "").trim();
@@ -451,8 +460,10 @@ async function findReusablePlaidSiblingMappings(params: {
 
       const siblingInstitutionId = String(connection?.institution_id ?? "").trim();
       const siblingInstitutionName = String(connection?.institution_name ?? "").trim().toLowerCase();
-      if (expectedInstitutionId && siblingInstitutionId && siblingInstitutionId !== expectedInstitutionId) return false;
-      if (!expectedInstitutionId && expectedInstitutionName && siblingInstitutionName !== expectedInstitutionName) return false;
+      const sameInstitution = expectedInstitutionId && siblingInstitutionId
+        ? expectedInstitutionId === siblingInstitutionId
+        : !!expectedInstitutionName && expectedInstitutionName === siblingInstitutionName;
+      if (!sameInstitution) return false;
 
       return !plaidAccountIdentityMismatch({
         localAccount: connection?.account,
@@ -890,6 +901,13 @@ export async function createLinkToken(params: {
         };
       });
 
+    const authorizedTargets = sourceAccounts.filter((candidate: any) =>
+      localAccount.last4 && candidate.mask === localAccount.last4 &&
+      !itemConnections.some((row: any) => row.plaid_account_id === candidate.account_id) &&
+      !plaidAccountIdentityMismatch({ localAccount, selectedPlaidAccount: candidate }),
+    );
+    const authorizedTarget = authorizedTargets.length === 1 ? authorizedTargets[0] : null;
+
     const res = await plaid.linkTokenCreate({
       user: { client_user_id: userId },
       client_name: "BynkBook",
@@ -905,6 +923,13 @@ export async function createLinkToken(params: {
       link_token: res.data.link_token,
       mode: "update",
       attachToExistingItem: true,
+      authorizedTarget: authorizedTarget ? {
+        id: authorizedTarget.account_id,
+        name: authorizedTarget.name,
+        mask: authorizedTarget.mask,
+        type: authorizedTarget.type,
+        subtype: authorizedTarget.subtype,
+      } : null,
       repairSourceAccountId: String(sourceConnection.account_id),
       usingSharedItem: true,
       institutionName: sourceConnection.institution_name ?? null,
@@ -950,9 +975,15 @@ export async function createLinkToken(params: {
     // per-ledger reconnects from repeatedly invalidating the previous account.
     let updateConnection = conn;
     let updateAccessToken: string | null = null;
-    let updateLiveAccounts: any[] = [];
-    let updateConnectionMappingLive = false;
-    for (const candidate of [conn, ...siblingConnections]) {
+    const otherItems = new Map<string, any>();
+    for (const sibling of siblingConnections) {
+      if (sibling.plaid_item_id && sibling.plaid_item_id !== conn.plaid_item_id) {
+        otherItems.set(sibling.plaid_item_id, sibling);
+      }
+    }
+    // The institution alone cannot distinguish multiple online banking logins.
+    const candidates = otherItems.size === 1 ? [conn, ...otherItems.values()] : [conn];
+    for (const candidate of candidates) {
       try {
         const candidateAccessToken = await decryptAccessToken(candidate.access_token_ciphertext);
         const candidateAccountsRes = await plaid.accountsGet({ access_token: candidateAccessToken });
@@ -969,8 +1000,6 @@ export async function createLinkToken(params: {
         if (!mappedAccountIsLive && !targetAccountIsLive) continue;
         updateConnection = candidate;
         updateAccessToken = candidateAccessToken;
-        updateLiveAccounts = candidateAccounts;
-        updateConnectionMappingLive = mappedAccountIsLive;
         break;
       } catch {
         // An unhealthy target may throw before Link update mode repairs it.
@@ -999,41 +1028,21 @@ export async function createLinkToken(params: {
       { ...conn, account: { id: accountId, name: localAccount.name ?? null } },
       ...siblingConnections,
     ];
-    const requiredPreservedAccounts = usingSharedItem
-      ? knownConnections
-        .filter((connection: any) => String(connection.plaid_item_id) === String(updateConnection.plaid_item_id))
-        .filter((connection: any) => updateLiveAccounts.some((account: any) =>
-          String(account?.account_id ?? "") === String(connection.plaid_account_id ?? ""),
-        ))
-        .map((connection: any) => {
-          const live = updateLiveAccounts.find((account: any) =>
-            String(account?.account_id ?? "") === String(connection.plaid_account_id ?? ""),
-          );
-          return {
-            accountId: String(connection.account_id),
-            plaidAccountId: String(connection.plaid_account_id),
-            mask: live?.mask ?? connection.plaid_mask ?? null,
-            plaidType: live?.type ?? connection.plaid_type ?? null,
-            plaidSubtype: live?.subtype ?? connection.plaid_subtype ?? null,
-            name: connection.account?.name ?? null,
-          };
-        })
-      : updateConnectionMappingLive
-        ? [{
-          accountId,
-          plaidAccountId: String(conn.plaid_account_id),
-          mask: updateLiveAccounts.find((account: any) =>
-            String(account?.account_id ?? "") === String(conn.plaid_account_id ?? ""),
-          )?.mask ?? conn.plaid_mask ?? null,
-          plaidType: updateLiveAccounts.find((account: any) =>
-            String(account?.account_id ?? "") === String(conn.plaid_account_id ?? ""),
-          )?.type ?? conn.plaid_type ?? null,
-          plaidSubtype: updateLiveAccounts.find((account: any) =>
-            String(account?.account_id ?? "") === String(conn.plaid_account_id ?? ""),
-          )?.subtype ?? conn.plaid_subtype ?? null,
-          name: localAccount.name ?? null,
-        }]
-        : [];
+    // An Item can have multiple ledger mappings even when reconnecting on the original Item.
+    const preservedConnections = await prisma.bankConnection.findMany({
+      where: { business_id: businessId, plaid_item_id: updateConnection.plaid_item_id },
+      include: { account: { select: { name: true } } },
+    });
+    const requiredPreservedAccounts = preservedConnections
+      .filter((connection: any) => String(connection.plaid_item_id) === String(updateConnection.plaid_item_id))
+      .map((connection: any) => ({
+        accountId: String(connection.account_id),
+        plaidAccountId: String(connection.plaid_account_id),
+        mask: connection.plaid_mask ?? null,
+        plaidType: connection.plaid_type ?? null,
+        plaidSubtype: connection.plaid_subtype ?? null,
+        name: connection.account?.name ?? null,
+      }));
     const relatedInstitutionAccounts = knownConnections
       .filter((connection: any, index: number, all: any[]) =>
         all.findIndex((candidate: any) => String(candidate.account_id) === String(connection.account_id)) === index,
@@ -3284,7 +3293,7 @@ export async function handleWebhook(request: PlaidWebhookRequest) {
     );
     if (codeNorm === "LOGIN_REPAIRED") {
       await prisma.bankConnection.updateMany({
-        where: { plaid_item_id: itemId },
+        where: { plaid_item_id: itemId, error_code: { in: ["ITEM_LOGIN_REQUIRED", "LOGIN_REQUIRED"] } },
         data: {
           status: "CONNECTED",
           error_code: null,
@@ -3314,8 +3323,16 @@ export async function handleWebhook(request: PlaidWebhookRequest) {
           : null;
 
     if (status) {
+      const accountRevoked = codeNorm === "USER_ACCOUNT_REVOKED";
+      const revokedAccountId = typeof body?.account_id === "string" ? body.account_id.trim() : "";
+      if (accountRevoked && !revokedAccountId) {
+        return json(400, { ok: false, error: "Missing account_id for account revocation" });
+      }
       await prisma.bankConnection.updateMany({
-        where: { plaid_item_id: itemId },
+        where: {
+          plaid_item_id: itemId,
+          ...(accountRevoked ? { plaid_account_id: revokedAccountId } : {}),
+        },
         data: {
           status,
           error_code: code,
