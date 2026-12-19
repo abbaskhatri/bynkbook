@@ -23,7 +23,7 @@ import {
 } from "@/lib/api/checks";
 import { listVendors, type Vendor } from "@/lib/api/vendors";
 import { appErrorMessageOrNull } from "@/lib/errors/app-error";
-import { openSslt104PrintWindow, reserveSslt104PrintWindow } from "@/lib/checks/sslt104";
+import { buildSslt104Html, openSslt104PrintWindow, reserveSslt104PrintWindow } from "@/lib/checks/sslt104";
 import { formatDateOnlyShort, isFutureDateOnly, localTodayDateOnly } from "@/lib/dateOnly";
 import { formatUsd, parseMoneyToCents, toBigIntSafe } from "@/lib/money";
 import { useAccounts } from "@/lib/queries/useAccounts";
@@ -205,18 +205,16 @@ export default function ChecksPageClient() {
     }
   }
 
-  function printAlignmentTest() {
+  const validOffsets = [setupX, setupY].every(value => Number.isInteger(Number(value)) && Math.abs(Number(value)) <= 500);
+
+  function alignmentSample() {
     const selectedAccount = checkingAccounts.find((item) => item.id === setupAccountId);
-    if (!setupAccountId || !setupNumber) {
-      setError("Choose an account and enter the first physical check number.");
-      return;
-    }
     const sample: CheckPayment = {
       id: "alignment-test",
       business_id: businessId ?? "",
       account_id: setupAccountId,
       account_name: selectedAccount?.name ?? "Checking account",
-      check_number: setupNumber,
+      check_number: "VOID",
       issued_date: localTodayDateOnly(),
       payee_name: "SAMPLE PAYEE — ALIGNMENT TEST",
       payee_address: "123 Sample Street\nYour City, ST 00000",
@@ -231,19 +229,23 @@ export default function ChecksPageClient() {
       created_at: "",
       updated_at: "",
     };
+    return {
+      check: sample,
+      businessName: business?.name ?? "Bynkbook business",
+      setting: {
+        account_id: setupAccountId,
+        template_code: "SSLT104" as const,
+        next_check_number: setupNumber,
+        offset_x_mils: Number(setupX || 0),
+        offset_y_mils: Number(setupY || 0),
+      },
+      calibration: true,
+    };
+  }
+
+  function printAlignmentTest() {
     try {
-      openSslt104PrintWindow({
-        check: sample,
-        businessName: business?.name ?? "Bynkbook business",
-        setting: {
-          account_id: setupAccountId,
-          template_code: "SSLT104",
-          next_check_number: setupNumber,
-          offset_x_mils: Number(setupX || 0),
-          offset_y_mils: Number(setupY || 0),
-        },
-        calibration: true,
-      });
+      openSslt104PrintWindow(alignmentSample());
     } catch (err) {
       setError(appErrorMessageOrNull(err) ?? "The alignment test could not be opened.");
     }
@@ -403,12 +405,31 @@ export default function ChecksPageClient() {
         </section>
       )}
 
-      <AppDialog open={setupOpen} onClose={() => !busy && setSetupOpen(false)} title="Set up check printing" description="Bynkbook currently supports Deluxe SSLT104 preprinted check stock." size="md" footer={<div className="flex w-full justify-end gap-2"><Button variant="outline" onClick={() => setSetupOpen(false)} disabled={busy}>Cancel</Button><Button onClick={() => void saveSetup()} disabled={busy || !setupAccountId || !setupNumber}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Save setup</Button></div>}>
+      <AppDialog open={setupOpen} onClose={() => !busy && setSetupOpen(false)} title="Set up check printing" description="Bynkbook currently supports Deluxe SSLT104 preprinted check stock." size="md" footer={<div className="flex w-full justify-end gap-2"><Button variant="outline" onClick={() => setSetupOpen(false)} disabled={busy}>Cancel</Button><Button onClick={() => void saveSetup()} disabled={busy || !setupAccountId || !setupNumber || !validOffsets}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Save setup</Button></div>}>
         <div className="space-y-4">
           <DialogNotice tone="warning">Look at the number printed on the first physical check loaded in your printer. Bynkbook records that number; it does not replace it.</DialogNotice>
           <div><label className={labelClass}>Checking account</label><select className={fieldClass} value={setupAccountId} onChange={(event) => { const next = event.target.value; const current = settingByAccount.get(next); setSetupAccountId(next); setSetupNumber(current?.next_check_number ?? ""); setSetupX(String(current?.offset_x_mils ?? 0)); setSetupY(String(current?.offset_y_mils ?? 0)); }}>{checkingAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></div>
           <div><label className={labelClass}>Next physical check number</label><Input className={fieldClass} inputMode="numeric" value={setupNumber} onChange={(event) => setSetupNumber(event.target.value.replace(/\D/g, ""))} placeholder="For example, 1001" /></div>
-          <Button type="button" variant="outline" className="w-full" onClick={printAlignmentTest}><Printer className="h-4 w-4" /> Print plain-paper alignment test</Button>
+          <div className="flex flex-wrap items-center gap-4 rounded-lg border border-bb-border bg-bb-surface-card p-3">
+            <div className="relative h-[198px] w-[153px] shrink-0 overflow-hidden rounded-sm bg-white shadow-sm ring-1 ring-slate-300">
+              {setupOpen && validOffsets ? <iframe
+                title="Deluxe SSLT104 sample with both vouchers"
+                sandbox=""
+                tabIndex={-1}
+                className="pointer-events-none absolute left-0 top-0 origin-top-left border-0"
+                style={{ width: 816, height: 1056, maxWidth: "none", transform: "scale(0.1875)" }}
+                srcDoc={buildSslt104Html(alignmentSample())}
+              /> : null}
+            </div>
+            <div className="min-w-[150px] flex-1 space-y-2 text-xs leading-5 text-bb-text-muted">
+              <strong className="text-bb-text">Deluxe SSLT104 · US Letter</strong>
+              <ul><li>Top check · 3½ in</li><li>Payee voucher · 3½ in</li><li>Record voucher · 4 in</li></ul>
+              <p>Print on plain paper at 100% with margins, headers and footers off. Measure the 1-inch line and hold the page against your stock. The dashed lines should meet both perforations.</p>
+              <p>The sample uses no check number and creates no payment.</p>
+            </div>
+          </div>
+          {!validOffsets ? <p role="alert" className="text-sm text-red-700">Enter whole numbers between −500 and 500.</p> : null}
+          <Button type="button" variant="outline" disabled={!validOffsets} className="w-full" onClick={printAlignmentTest}><Printer className="h-4 w-4" /> Print plain-paper alignment test</Button>
           <DialogSection title="Fine-tune alignment (optional)"><div className="grid grid-cols-2 gap-3"><div><label className={labelClass}>Move right / left</label><Input className={fieldClass} type="number" min={-500} max={500} value={setupX} onChange={(event) => setSetupX(event.target.value)} /><p className="mt-1 text-[11px] text-bb-text-muted">Positive moves right</p></div><div><label className={labelClass}>Move down / up</label><Input className={fieldClass} type="number" min={-500} max={500} value={setupY} onChange={(event) => setSetupY(event.target.value)} /><p className="mt-1 text-[11px] text-bb-text-muted">Positive moves down</p></div></div><p className="mt-2 text-xs text-bb-text-muted">Values are thousandths of an inch. Start at 0 and adjust only after a plain-paper test.</p></DialogSection>
         </div>
       </AppDialog>
