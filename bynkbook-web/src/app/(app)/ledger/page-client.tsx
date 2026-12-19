@@ -114,7 +114,7 @@ import { FilterBar } from "@/components/primitives/FilterBar";
 import { LazyAppDialog as AppDialog } from "@/components/primitives/LazyAppDialog";
 import { AppActionMenu } from "@/components/primitives/AppActionMenu";
 import { MovementInputs, useLedgerLayout } from "@/components/ledger/movement-cells";
-import { amountChange, columnFor, layouts, pageMovements, signedDecimal } from "@/lib/ledger/columns";
+import { amountChange, columnFor, filterCents, layouts, pageMovements, signedDecimal } from "@/lib/ledger/columns";
 import { LedgerTableShell } from "@/components/ledger/ledger-table-shell";
 import { MobileRecordList } from "@/components/mobile/mobile-record-list";
 import { FinancialRecordRow } from "@/components/mobile/financial-record-row";
@@ -805,7 +805,8 @@ function AccountLedger() {
   }, [selectedBusinessId, selectedAccountId, entriesQ.data, entriesQ.isLoading]);
 
   const entriesWithOpening = useMemo(() => {
-    if (!openingEntry) return entriesSorted;
+    // A locally synthesized opening balance was never matched by the server search.
+    if (!openingEntry || isServerFiltered || isNeedsReconcileView) return entriesSorted;
 
     // If backend already has a real opening entry, do NOT inject the synthetic system opening row.
     const hasRealOpening = entriesSorted.some((e: any) => isOpeningLikePayee(e?.payee));
@@ -816,7 +817,7 @@ function AccountLedger() {
     if (!list.some((e) => e.id === "opening_balance")) list.push(openingEntry);
     list.sort(sortEntriesDisplayDesc);
     return list;
-  }, [entriesSorted, openingEntry]);
+  }, [entriesSorted, openingEntry, isServerFiltered, isNeedsReconcileView]);
 
   const entryById = useMemo(() => {
     const m = new Map<string, Entry>();
@@ -1170,9 +1171,10 @@ function AccountLedger() {
     const minStr = (filterAmountMin || "").trim();
     const maxStr = (filterAmountMax || "").trim();
 
-    const exactCentsAbs = exactStr ? Math.round(Math.abs(Number(exactStr)) * 100) : null;
-    const minCentsAbs = minStr ? Math.round(Math.abs(Number(minStr)) * 100) : null;
-    const maxCentsAbs = maxStr ? Math.round(Math.abs(Number(maxStr)) * 100) : null;
+    const exactCentsAbs = filterCents(exactStr);
+    const minCentsAbs = filterCents(minStr);
+    const maxCentsAbs = filterCents(maxStr);
+    if ([exactCentsAbs, minCentsAbs, maxCentsAbs].some(Number.isNaN)) return [];
 
     const hasExact = exactCentsAbs !== null && Number.isFinite(exactCentsAbs);
     const hasMin = minCentsAbs !== null && Number.isFinite(minCentsAbs);
@@ -2720,7 +2722,18 @@ function AccountLedger() {
     setEditDraft(null);
   }
 
+  const addingInline = useRef(false);
   async function submitInline() {
+    if (addingInline.current || createMut.isPending) return;
+    addingInline.current = true;
+    try {
+      await submitCurrentDraft();
+    } finally {
+      addingInline.current = false;
+    }
+  }
+
+  async function submitCurrentDraft() {
     const { payee, amountStr, centsAbs } = readSubmitValues();
     if (!Number.isSafeInteger(centsAbs)) return setErr("Amount is too large.");
     if (!payee) return setErr("Payee is required");
@@ -2757,8 +2770,8 @@ function AccountLedger() {
       }
     }
 
-    createMut.mutate({
-      tempId: `temp_${Date.now()}`,
+    await createMut.mutateAsync({
+      tempId: `temp_${crypto.randomUUID()}`,
       date: draftDate,
       ref: draftRef,
       payee,
@@ -2769,7 +2782,7 @@ function AccountLedger() {
       note: draftNote,
       amountStr,
       toAccountId: draftToAccountId,
-    });
+    }).catch(() => { /* The mutation's onError restores the cache and shows the server error. */ });
   }
 
   // ================================
@@ -2938,7 +2951,7 @@ function AccountLedger() {
         {draftType === "TRANSFER" ? (
           <Select value={draftToAccountId} onValueChange={(v) => setDraftToAccountId(v)}>
             <SelectTrigger className={selectTriggerClass}>
-              <SelectValue placeholder="To account" />
+              <SelectValue placeholder={draftAmount.startsWith("-") ? "To account" : "From account"} />
             </SelectTrigger>
             <SelectContent side="bottom" align="start">
               {(accountsQ.data ?? [])
@@ -3017,7 +3030,7 @@ function AccountLedger() {
 
       {/* Actions */}
       <td className={td + " text-center pr-1"}>
-        <Button className="h-7 w-8 p-0 inline-flex items-center justify-center" onClick={submitInline} title="Add entry">
+        <Button disabled={createMut.isPending} className="h-7 w-8 p-0 inline-flex items-center justify-center" onClick={submitInline} title="Add entry">
           <Plus className="h-4 w-4" />
         </Button>
       </td>
@@ -3229,6 +3242,9 @@ function AccountLedger() {
             />
 
             </div>
+            {[filterAmountExact, filterAmountMin, filterAmountMax].some(value => Number.isNaN(filterCents(value))) ? (
+              <span role="alert" className="text-xs text-bb-status-danger-fg">Use an amount like 1,234.56 with up to two decimal places.</span>
+            ) : null}
             {err ? (
               <div className="text-sm text-bb-status-danger-fg whitespace-nowrap shrink-0" role="alert">
                 {err}
