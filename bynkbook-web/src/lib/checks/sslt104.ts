@@ -97,15 +97,16 @@ export function buildSslt104Html(args: {
     @page { size: letter; margin: 0; }
     * { box-sizing: border-box; }
     html, body { width: 8.5in; height: 11in; margin: 0; padding: 0; background: #fff; color: #111827; font-family: Arial, Helvetica, sans-serif; }
-    .sheet { position: relative; width: 8.5in; height: 11in; overflow: hidden; transform: translate(${x}in, ${y}in); transform-origin: top left; }
+    .sheet { position: relative; width: 8.5in; height: 11in; overflow: hidden; }
+    .fields { transform: translate(${x}in, ${y}in); }
     .check { position: relative; height: 3.5in; font-size: 11pt; }
     .date { position: absolute; top: .55in; left: 6.43in; width: 1.25in; text-align: center; }
     .payee { position: absolute; top: 1.27in; left: .72in; width: 5.75in; white-space: nowrap; overflow: hidden; }
-    .amount { position: absolute; top: 1.24in; left: 6.75in; width: 1.08in; text-align: right; font-weight: 700; }
+    .amount { position: absolute; top: 1.24in; left: 6.85in; width: 1.22in; text-align: right; font-weight: 700; font-size: 10pt; }
     .words { position: absolute; top: 1.72in; left: .55in; width: 7.15in; font-size: 10.5pt; white-space: nowrap; overflow: hidden; }
     .address { position: absolute; top: 2.02in; left: .86in; width: 4.8in; white-space: pre-line; font-size: 9pt; line-height: 1.2; }
     .memo { position: absolute; top: 2.88in; left: .72in; width: 3.2in; font-size: 9.5pt; white-space: nowrap; overflow: hidden; }
-    .voucher { height: 3.5in; padding: .28in .48in .18in; border-top: 1px dashed transparent; font-size: 8.5pt; }
+    .voucher { height: 3.5in; padding: .32in .48in .18in; overflow: hidden; font-size: 8.5pt; }
     .voucher.record { height: 4in; }
     .voucher header { display: flex; align-items: flex-start; justify-content: space-between; padding-bottom: .12in; border-bottom: 1px solid #9ca3af; }
     .voucher header div:first-child { display: flex; flex-direction: column; gap: 3px; }
@@ -114,7 +115,7 @@ export function buildSslt104Html(args: {
     .voucher-payee { display: flex; gap: .12in; padding: .1in 0; }
     .voucher-payee span { color: #6b7280; }
     table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-    th, td { padding: .055in .06in; border-bottom: 1px solid #d1d5db; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    th, td { padding: .032in .06in; border-bottom: 1px solid #d1d5db; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     th { color: #4b5563; font-size: 7.5pt; text-transform: uppercase; }
     th:nth-child(1) { width: 1.05in; } th:nth-child(3), th:nth-child(4) { width: 1.2in; }
     .money { text-align: right; }
@@ -123,21 +124,24 @@ export function buildSslt104Html(args: {
     .calibration { position: absolute; inset: 0; pointer-events: none; }
     .calibration .line { position: absolute; left: .25in; right: .25in; border-top: 1px dashed #111; }
     .calibration .line.one { top: 3.5in; } .calibration .line.two { top: 7in; }
-    .calibration .label { position: absolute; top: .12in; left: .2in; font-size: 8pt; }
-    @media screen { body { margin: 20px auto; box-shadow: 0 12px 40px rgba(15, 23, 42, .2); } .voucher { border-color: #cbd5e1; } }
+    .calibration .label { position: absolute; top: .27in; left: .35in; font-size: 9pt; font-weight: bold; }
+    .calibration .inch { position: absolute; left: .4in; bottom: .4in; width: 1in; border: 1pt solid; border-bottom: none; text-align: center; font-size: 8pt; padding-top: .04in; }
+    @media screen { body { margin: 0 auto; } }
     @media print { .screen-only { display: none !important; } }
   </style></head><body><main class="sheet">
+    <div class="fields">
     <section class="check">
       <div class="date">${escapeHtml(check.issued_date)}</div>
       <div class="payee">${escapeHtml(check.payee_name)}</div>
-      <div class="amount">${escapeHtml(usd(check.amount_cents))}</div>
-      <div class="words">${escapeHtml(amountInWords(check.amount_cents))}</div>
+      <div class="amount">${escapeHtml(usd(check.amount_cents).slice(1))}</div>
+      <div class="words">${escapeHtml(amountInWords(check.amount_cents).replace(/ Dollars$/, ""))}</div>
       <div class="address">${escapeHtml(check.payee_address || "")}</div>
       <div class="memo">${escapeHtml(check.memo || "")}</div>
     </section>
     ${voucher(check, businessName, false)}
     ${voucher(check, businessName, true)}
-    ${calibration ? `<div class="calibration"><div class="label">Bynkbook SSLT104 alignment test — print at 100% / Actual Size</div><div class="line one"></div><div class="line two"></div></div>` : ""}
+    </div>
+    ${calibration ? `<div class="calibration"><div class="label">VOID — SSLT104 alignment test · Letter · 100% actual size</div><div class="line one"></div><div class="line two"></div><div class="inch">1 inch</div></div>` : ""}
   </main></body></html>`;
 }
 
