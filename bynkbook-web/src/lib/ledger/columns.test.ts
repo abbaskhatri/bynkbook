@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { amountChange, columnFor, layouts, pageMovements, readLayout, signedDecimal } from "./columns";
+import { amountChange, columnFor, filterCents, layouts, pageMovements, readLayout, signedDecimal } from "./columns";
 import { parseMoneyToCents } from "../money";
 
 describe("Ledger layouts", () => {
+  it("filters absolute cents including pasted ledger currency and rejects invalid filters", () => {
+    expect(filterCents(" ($1,234.56) ")).toBe(123456);
+    expect(filterCents("-25.01")).toBe(2501);
+    expect(filterCents(" ")).toBeNull();
+    expect(filterCents("45x")).toBeNaN();
+    expect(filterCents("1,2")).toBeNaN();
+  });
   it("defaults to simple, preserving only supported preferences", () => {
     expect([null, "legacy", "simple", "accounting", "compact"].map(readLayout))
       .toEqual(["simple", "simple", "simple", "accounting", "compact"]);
