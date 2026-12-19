@@ -88,7 +88,6 @@ import {
   statusLabel,
   statusTone,
   stripMemoRef,
-  stripMoneyDisplay,
   titleCase,
   toBigIntSafe,
   todayYmd,
@@ -114,6 +113,8 @@ import { CategoryCombobox } from "@/components/categories/category-combobox";
 import { FilterBar } from "@/components/primitives/FilterBar";
 import { LazyAppDialog as AppDialog } from "@/components/primitives/LazyAppDialog";
 import { AppActionMenu } from "@/components/primitives/AppActionMenu";
+import { MovementInputs, useLedgerLayout } from "@/components/ledger/movement-cells";
+import { amountChange, columnFor, layouts, pageMovements, signedDecimal } from "@/lib/ledger/columns";
 import { LedgerTableShell } from "@/components/ledger/ledger-table-shell";
 import { MobileRecordList } from "@/components/mobile/mobile-record-list";
 import { FinancialRecordRow } from "@/components/mobile/financial-record-row";
@@ -197,6 +198,12 @@ type EditDraft = {
 // SECTION: Component
 // ================================
 export default function LedgerPageClient() {
+  const query = useSearchParams();
+  const business = query.get("businessId") ?? query.get("businessesId");
+  return <AccountLedger key={JSON.stringify([business, query.get("accountId")])} />;
+}
+
+function AccountLedger() {
   const router = useRouter();
   const sp = useSearchParams();
   const qc = useQueryClient();
@@ -440,6 +447,8 @@ export default function LedgerPageClient() {
     return list.find((a) => a.id === selectedAccountId) ?? null;
   }, [accountsQ.data, selectedAccountId]);
   const isCashAccount = isCashAccountType(selectedAccount?.type);
+  const { layout, choose: chooseLayout } = useLedgerLayout();
+  const labels = layouts[layout];
 
   const selectedBusinessName = useMemo(() => {
     const list = businessesQ.data ?? [];
@@ -1365,54 +1374,7 @@ export default function LedgerPageClient() {
     }
   }
 
-  // ================================
-  // WYSIWYG footer totals (current visible rows only)
-  // - exclude deleted
-  // - exclude opening_balance
-  // - exclude TRANSFER (so totals aren't distorted)
-  // - balance = top visible running balance (first non-deleted row), not a sum
-  // ================================
-  const activePageRows = useMemo(() => {
-    return pageRows.filter((r) => {
-      if (r.isDeleted) return false;
-      if (r.id === "opening_balance") return false;
-      if (r.isOpeningBalanceEntry) return false;
-      if (!isIncomeOrExpenseType(r.rawType)) return false;
-      return true;
-    });
-  }, [pageRows]);
-
-  const footerTotals = useMemo(() => {
-    let income = ZERO;
-    let expense = ZERO; // will remain negative (signed)
-    for (const r of activePageRows) {
-      const t = (r.rawType || "").toString().toUpperCase();
-      if (!isIncomeOrExpenseType(t)) continue;
-
-      const amt = toBigIntSafe(r.amountCents);
-      if (amt > ZERO) income += amt;
-      else if (amt < ZERO) expense += amt;
-    }
-
-    const net = income + expense;
-
-    if (isNeedsReconcileView) {
-      return { income, expense, net, balanceCents: ZERO, balanceStr: "—" };
-    }
-
-    // Balance: first visible non-deleted row's running balance
-    const top =
-      activePageRows.find(
-        (r) =>
-          r.balanceStr &&
-          r.balanceStr !== "—"
-      ) ?? null;
-
-    const balCents = top ? BigInt(parseMoneyToCents(top.balanceStr)) : ZERO;
-    const balStr = top ? top.balanceStr : "—";
-
-    return { income, expense, net, balanceCents: balCents, balanceStr: balStr };
-  }, [activePageRows, isNeedsReconcileView]);
+  const footerTotals = useMemo(() => pageMovements(pageRows), [pageRows]);
 
   const entriesMeta = (entriesQ.data as any)?.meta as
     | { totalCount?: number; hasMore?: boolean; nextCursor?: string | null; limit?: number }
@@ -1598,7 +1560,7 @@ export default function LedgerPageClient() {
 
   const [draftToAccountId, setDraftToAccountId] = useState<string>("");
 
-  const [draftAmount, setDraftAmount] = useState("0.00");
+  const [draftAmount, setDraftAmount] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   // Mutation-level errors (CLOSED_PERIOD etc.)
@@ -1964,18 +1926,16 @@ export default function LedgerPageClient() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const categoryInputRef = useRef<HTMLInputElement>(null);
-  const amountInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     requestAnimationFrame(() => payeeInputRef.current?.focus());
   }, []);
 
-  const [typeOpen, setTypeOpen] = useState(false);
   const [methodOpen, setMethodOpen] = useState(false);
 
   function readSubmitValues() {
     const payee = (payeeInputRef.current?.value ?? draftPayee).trim();
-    const amountStr = (amountInputRef.current?.value ?? draftAmount).trim();
+    const amountStr = draftAmount.trim();
     const centsAbs = Math.abs(parseMoneyToCents(amountStr));
     return { payee, amountStr, centsAbs };
   }
@@ -2012,9 +1972,7 @@ export default function LedgerPageClient() {
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
 
   const editPayeeRef = useRef<HTMLInputElement>(null);
-  const editAmountRef = useRef<HTMLInputElement>(null);
   const editRefRef = useRef<HTMLInputElement>(null);
-  const [editTypeOpen, setEditTypeOpen] = useState(false);
   const [editMethodOpen, setEditMethodOpen] = useState(false);
 
   useEffect(() => {
@@ -2160,7 +2118,7 @@ export default function LedgerPageClient() {
       setDraftCategoryId(null);
       setDraftNote("");
       setDraftToAccountId("");
-      setDraftAmount("0.00");
+      setDraftAmount("");
       setDraftType("EXPENSE");
       setDraftMethod("CASH");
 
@@ -2665,6 +2623,7 @@ export default function LedgerPageClient() {
     }
 
     const centsAbs = Math.abs(parseMoneyToCents(editDraft.amountStr));
+    if (!Number.isSafeInteger(centsAbs)) return setErr("Amount is too large.");
     if (!editDraft.payee.trim()) return setErr("Payee is required");
     if (centsAbs === 0) return setErr("Amount is required");
 
@@ -2763,6 +2722,7 @@ export default function LedgerPageClient() {
 
   async function submitInline() {
     const { payee, amountStr, centsAbs } = readSubmitValues();
+    if (!Number.isSafeInteger(centsAbs)) return setErr("Amount is too large.");
     if (!payee) return setErr("Payee is required");
     if (centsAbs === 0) return setErr("Amount is required");
 
@@ -2831,10 +2791,9 @@ export default function LedgerPageClient() {
       <col key="c1" style={{ width: "90px" }} />,   // date
       <col key="c2" style={{ width: "64px" }} />,   // ref
       <col key="c3" style={{ width: "auto", minWidth: "150px" }} />, // payee flex
-      <col key="c4" style={{ width: "64px" }} />,   // type
       <col key="c5" style={{ width: "66px" }} />,   // method
-      <col key="c6" style={{ width: "190px" }} />,  // category
-      <col key="c7" style={{ width: "90px" }} />,   // amount
+      <col key="c6" style={{ width: "160px" }} />,
+      ...labels.map(label => <col key={label} style={{ width: "98px" }} />),
     ];
 
     const tail = [
@@ -2850,7 +2809,7 @@ export default function LedgerPageClient() {
       <col key="c8" style={{ width: "92px" }} />,   // balance
       ...tail,
     ];
-  }, [isNeedsReconcileView]);
+  }, [isNeedsReconcileView, labels]);
 
   const headerRow = useMemo(() => (
     <tr className="h-[28px] border-b border-bb-border bg-bb-table-header">
@@ -2866,10 +2825,9 @@ export default function LedgerPageClient() {
       <th className={th + " whitespace-nowrap"}>Date</th>
       <th className={th}>Ref</th>
       <th className={th}>Payee</th>
-      <th className={th}>Type</th>
       <th className={th}>Method</th>
       <th className={th}>Category</th>
-      <th className={th + " " + num}>Amount</th>
+      {labels.map(label => <th key={label} className={th + " " + num + " whitespace-nowrap"}>{label}</th>)}
       {!isNeedsReconcileView ? <th className={th + " " + num}>Balance</th> : null}
       <th className={th + " " + center}>Status</th>
       {/* No "Dup/Cat" header text */}
@@ -2877,7 +2835,7 @@ export default function LedgerPageClient() {
       <th className={th + " " + center + " px-0.5"} aria-label="Missing category issues"></th>
       <th className={th + " " + center}>Actions</th>
     </tr>
-  ), [allPageSelected, isNeedsReconcileView, toggleAllPage]);
+  ), [allPageSelected, isNeedsReconcileView, toggleAllPage, labels]);
 
   const addRow = (
     <tr>
@@ -2910,7 +2868,24 @@ export default function LedgerPageClient() {
 
       {/* Payee */}
       <td className={td}>
-        <div className="min-w-0">
+        <div className="flex min-w-0 items-center gap-1">
+          <select aria-label="Entry kind" title="Standard entry, transfer or adjustment"
+            className="h-7 w-[4.6rem] shrink-0 rounded-md border border-bb-border bg-bb-surface-card text-[11px] text-bb-text"
+            value={isIncomeOrExpenseType(draftType) ? "STANDARD" : draftType}
+            onChange={e => {
+              const kind = e.target.value;
+              setDraftType(kind === "TRANSFER" || kind === "ADJUSTMENT" ? kind : draftAmount.startsWith("-") ? "EXPENSE" : "INCOME");
+              setDraftMethod(kind === "TRANSFER" ? "TRANSFER" : kind === "ADJUSTMENT" ? "OTHER" : "CASH");
+              setDraftToAccountId("");
+              setDraftCategory("");
+              setDraftCategoryId(null);
+              setDraftNote("");
+            }}>
+            <option value="STANDARD">Standard</option>
+            <option value="TRANSFER">Transfer</option>
+            <option value="ADJUSTMENT">Adjust</option>
+          </select>
+          <div className="min-w-0 flex-1">
           <AutoInput
             value={draftPayee}
             onValueChange={(v) => setDraftPayee(v)}
@@ -2921,41 +2896,17 @@ export default function LedgerPageClient() {
             onSubmit={submitInline}
           />
 
-          {/* Vendor suggestion is shown after save on the created row (not while typing). */}
+          </div>
 
         </div>
       </td>
 
-      {/* Type */}
-      <td className={td}>
-        <Select
-          open={typeOpen}
-          onOpenChange={setTypeOpen}
-          value={draftType}
-          onValueChange={(v) => {
-            const next = v as UiType;
-            setDraftType(next);
-
-            // Auto-set method for special types
-            if (next === "TRANSFER") setDraftMethod("TRANSFER");
-            if (next === "ADJUSTMENT") setDraftMethod("OTHER");
-          }}
-        >
-          <SelectTrigger aria-label="Entry type" className={selectTriggerClass}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent side="bottom" align="start">
-            <SelectItem value="INCOME">Income</SelectItem>
-            <SelectItem value="EXPENSE">Expense</SelectItem>
-            <SelectItem value="ADJUSTMENT">Adjustment</SelectItem>
-            <SelectItem value="TRANSFER">Transfer</SelectItem>
-          </SelectContent>
-        </Select>
-      </td>
 
       {/* Method */}
       <td className={td}>
-        {String(selectedAccount?.type ?? "").toUpperCase() === "CASH" ? (
+        {draftType === "TRANSFER" || draftType === "ADJUSTMENT" ? (
+          <span className="text-bb-text-muted">{draftType === "TRANSFER" ? "Transfer" : "Other"}</span>
+        ) : isCashAccount ? (
           <div className={inputH7 + " flex items-center px-2 text-bb-text"}>Cash</div>
         ) : (
           <Select
@@ -3048,17 +2999,9 @@ export default function LedgerPageClient() {
         )}
       </td>
 
-      {/* Amount */}
-      <td className={td + " " + num}>
-        <input
-          aria-label="Entry amount"
-          ref={amountInputRef}
-          className={inputH7 + " text-right tabular-nums"}
-          value={draftAmount}
-          onChange={(e) => setDraftAmount(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && submitInline()}
-        />
-      </td>
+      <MovementInputs layout={layout} type={draftType} value={draftAmount}
+        onChange={next => { setDraftAmount(next.amountStr); setDraftType(next.type); }}
+        onKeyDown={event => { if (event.key === "Enter") void submitInline(); }} />
 
       {/* Balance */}
       {!isNeedsReconcileView ? (
@@ -3698,11 +3641,10 @@ export default function LedgerPageClient() {
         <td className={tdSk}><div className="h-4 w-4 rounded bg-bb-border animate-pulse" /></td>
         <td className={tdSk}>{sk("w-20")}</td>
         <td className={tdSk}>{sk("w-12")}</td>
-        <td className={tdSk}>{sk("w-[260px]")}</td>
-        <td className={tdSk}>{sk("w-16")}</td>
-        <td className={tdSk}>{sk("w-20")}</td>
-        <td className={tdSk}>{sk("w-24")}</td>
-        <td className={tdSk + " text-right"}>{sk("w-20 ml-auto")}</td>
+          <td className={tdSk}>{sk("w-full")}</td>
+          <td className={tdSk}>{sk("w-12")}</td>
+          <td className={tdSk}>{sk("w-24")}</td>
+          {labels.map(label => <td key={label} className={tdSk}>{sk("w-20 ml-auto")}</td>)}
         {!isNeedsReconcileView ? (
           <td className={tdSk + " text-right"}>{sk("w-20 ml-auto")}</td>
         ) : null}
@@ -3712,7 +3654,7 @@ export default function LedgerPageClient() {
         <td className={tdSk + " text-right"}>{sk("w-16 ml-auto")}</td>
       </tr>
     ));
-  }, [isNeedsReconcileView]);
+  }, [isNeedsReconcileView, labels]);
   const bodyRows = useMemo(() => {
 
     return pageRows.map((r) => {
@@ -3803,7 +3745,9 @@ export default function LedgerPageClient() {
               </div>
             ) : (
               <div className="flex items-center gap-1 min-w-0">
-                {null}
+                {!isIncomeOrExpenseType(r.rawType) && (
+                  <span className="shrink-0 rounded bg-bb-table-header px-1 text-[10px] text-bb-text-muted">{r.typeDisplay}</span>
+                )}
                 <span
                   className={"block min-w-0 max-w-full truncate font-medium leading-tight " + deletedText}
                   title={r.payee}
@@ -4011,29 +3955,6 @@ export default function LedgerPageClient() {
             )}
           </td>
 
-          {/* Type */}
-          <td className={td + " " + trunc + " " + deletedText}>
-            {isEditing && editDraft ? (
-              <Select
-                open={editTypeOpen}
-                onOpenChange={setEditTypeOpen}
-                value={editDraft.type}
-                onValueChange={(v) => setEditDraft({ ...editDraft, type: v as UiType })}
-              >
-                <SelectTrigger className={selectTriggerClass}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent side="bottom" align="start">
-                  <SelectItem value="INCOME">Income</SelectItem>
-                  <SelectItem value="EXPENSE">Expense</SelectItem>
-                  <SelectItem value="ADJUSTMENT">Adjustment</SelectItem>
-                  <SelectItem value="TRANSFER">Transfer</SelectItem>
-                </SelectContent>
-              </Select>
-            ) : (
-              r.typeDisplay
-            )}
-          </td>
 
           {/* Method */}
           <td className={td + " " + trunc + " " + deletedText}>
@@ -4070,8 +3991,14 @@ export default function LedgerPageClient() {
 
           {/* Category */}
           <td className={td + " min-w-0 overflow-hidden " + deletedText}>
-            {isEditing && editDraft ? (
-              <CategoryCombobox
+        {isEditing && editDraft && editDraft.type === "TRANSFER" ? (
+          <span className="block truncate" title={r.category}>{r.category}</span>
+        ) : isEditing && editDraft && editDraft.type === "ADJUSTMENT" ? (
+          <input aria-label="Adjustment note" className={inputH7} value={editDraft.category}
+            onChange={event => setEditDraft({ ...editDraft, category: event.target.value })}
+            onKeyDown={onEditKeyDown} />
+        ) : isEditing && editDraft ? (
+          <CategoryCombobox
                 value={editDraft.category}
                 categoryId={editDraft.categoryId}
                 onValueChange={(v) => {
@@ -4362,29 +4289,17 @@ export default function LedgerPageClient() {
             ) : null}
           </td>
 
-          {/* Amount */}
-          <td
-            className={
-              td +
-              " " +
-              num +
-              " font-semibold " +
-              deletedText +
-              (r.amountNeg ? " text-bb-amount-negative" : "")
-            }
-          >
             {isEditing && editDraft ? (
-              <input
-                ref={editAmountRef}
-                className={inputH7 + " text-right tabular-nums"}
-                value={editDraft.amountStr}
-                onChange={(e) => setEditDraft({ ...editDraft, amountStr: e.target.value })}
-                onKeyDown={onEditKeyDown}
-              />
-            ) : (
-              r.amountStr
-            )}
-          </td>
+              <MovementInputs editing layout={layout} type={editDraft.type} value={editDraft.amountStr}
+                onChange={next => setEditDraft({ ...editDraft, ...next })} onKeyDown={onEditKeyDown} />
+            ) : labels.map((label, index) => (
+              <td key={label} className={[td, num, "font-semibold", deletedText,
+                r.amountNeg ? "text-bb-amount-negative" : ""].join(" ")}>
+                {columnFor(BigInt(r.amountCents), layout) === index
+                  ? layout === "compact" ? r.amountStr : r.amountStr.replace(/[()]/g, "")
+                  : null}
+              </td>
+            ))}
 
           {/* Balance */}
           {!isNeedsReconcileView ? (
@@ -4534,7 +4449,7 @@ export default function LedgerPageClient() {
                                 method: uiMethodFromRaw(r.rawMethod),
                                 category: r.category || "",
                                 categoryId: r.categoryId ?? null,
-                                amountStr: stripMoneyDisplay(r.amountStr),
+                        amountStr: signedDecimal(r.amountCents),
                               });
                               requestAnimationFrame(() => editPayeeRef.current?.focus());
                             }}
@@ -4618,7 +4533,7 @@ export default function LedgerPageClient() {
                                 method: uiMethodFromRaw(r.rawMethod),
                                 categoryName: r.category || "",
                                 categoryId: r.categoryId ?? null,
-                                amountStr: stripMoneyDisplay(r.amountStr),
+                        amountStr: signedDecimal(r.amountCents),
                                 afterCreateEdit: true,
                               });
                             }}
@@ -4714,7 +4629,7 @@ export default function LedgerPageClient() {
     editDraft,
     selectedIds,
     editedIds,
-    editTypeOpen,
+    labels, layout,
     editMethodOpen,
     cancelQuickCat,
     clearUndoTimer,
@@ -5052,6 +4967,13 @@ export default function LedgerPageClient() {
             }
             right={
               <div className="flex flex-wrap items-center justify-end gap-1.5">
+              <select aria-label="Ledger layout" title="Choose how amounts appear in this ledger"
+              className="hidden h-7 rounded-md border border-bb-border bg-bb-surface-card px-2 text-xs font-medium text-bb-text md:block"
+              value={layout} onChange={event => chooseLayout(event.target.value)}>
+              <option value="simple">Money in / Money out</option>
+              <option value="accounting">Debit / Credit</option>
+              <option value="compact">Compact · Amount</option>
+            </select>
                 {uncategorizedCount > 0 ? (
                   <button
                     type="button"
@@ -5291,8 +5213,9 @@ export default function LedgerPageClient() {
           body={entriesQ.isLoading ? skeletonBodyRows : bodyRows}
           footer={
             <tr>
-              <td colSpan={isNeedsReconcileView ? 12 : 13} className="p-0 border-t border-bb-border bg-bb-table-header">
-                <TotalsFooter
+                <td colSpan={cols.length} className="p-0 border-t border-bb-border bg-bb-table-header">
+                  <TotalsFooter
+                    movementLabels={layout === "accounting" ? layouts.accounting : layouts.simple}
                   rowsPerPage={rowsPerPage}
                   setRowsPerPage={setRowsPerPage}
                   page={page}
@@ -5310,7 +5233,7 @@ export default function LedgerPageClient() {
                   autoLoadMore={!isNeedsReconcileView}
                   canPrev={canPrev}
                   canNext={canNext}
-                  totalsScopeLabel={isNeedsReconcileView ? "Queue totals" : "Page totals"}
+                    totalsScopeLabel="Page activity"
                   totalsScopeNote={footerScopeNote}
                   balanceLabel={isNeedsReconcileView ? "Running balance" : "Ending balance shown"}
                   incomeText={
@@ -5318,7 +5241,7 @@ export default function LedgerPageClient() {
                       "…"
                     ) : (
                       <span className="text-bb-text font-semibold">
-                        {formatUsdFromCents(footerTotals.income)}
+                        {formatUsdFromCents(footerTotals.incoming)}
                       </span>
                     )
                   }
@@ -5326,8 +5249,8 @@ export default function LedgerPageClient() {
                     entriesQ.isLoading ? (
                       "…"
                     ) : (
-                      <span className={footerTotals.expense < ZERO ? "text-bb-amount-negative font-semibold" : "text-bb-amount-negative font-semibold"}>
-                        {formatUsdFromCents(footerTotals.expense)}
+                      <span className="text-bb-amount-negative font-semibold">
+                        {formatUsdFromCents(footerTotals.outgoing)}
                       </span>
                     )
                   }
@@ -5348,7 +5271,7 @@ export default function LedgerPageClient() {
                     ) : footerTotals.balanceStr === "—" ? (
                       "—"
                     ) : (
-                      <span className={footerTotals.balanceCents < ZERO ? "text-bb-amount-negative font-semibold" : "text-bb-text font-semibold"}>
+                      <span className={footerTotals.balanceNeg ? "text-bb-amount-negative font-semibold" : "text-bb-text font-semibold"}>
                         {footerTotals.balanceStr}
                       </span>
                     )
@@ -5412,7 +5335,7 @@ export default function LedgerPageClient() {
               setEditDraft({ date: mobileRecord.date, ref: mobileRecord.ref || "", payee: mobileRecord.payee,
                 type: uiTypeFromRaw(mobileRecord.rawType), method: uiMethodFromRaw(mobileRecord.rawMethod),
                 category: mobileRecord.category || "", categoryId: mobileRecord.categoryId ?? null,
-                amountStr: stripMoneyDisplay(mobileRecord.amountStr) });
+                    amountStr: signedDecimal(mobileRecord.amountCents) });
             }}>{updateMut.isPending ? "Saving…" : "Edit entry"}</Button>}
           </div>
         ) : undefined}>
@@ -5423,7 +5346,10 @@ export default function LedgerPageClient() {
             <label className="grid gap-1 text-xs">Payee<input className="min-h-11 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.payee} onChange={(e) => setEditDraft({ ...editDraft, payee: e.target.value })} /></label>
             <div className="grid grid-cols-2 gap-3">
               <label className="grid gap-1 text-xs">Date<input type="date" className="min-h-11 min-w-0 rounded-md border border-bb-border bg-bb-surface-card px-2 text-sm" value={editDraft.date} onChange={(e) => setEditDraft({ ...editDraft, date: e.target.value })} /></label>
-              <label className="grid gap-1 text-xs">Amount<input inputMode="decimal" className="min-h-11 min-w-0 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.amountStr} onChange={(e) => setEditDraft({ ...editDraft, amountStr: e.target.value })} /></label>
+                  <label className="grid gap-1 text-xs">Amount (− for out)<input inputMode="text" className="min-h-11 min-w-0 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.amountStr} onChange={(e) => {
+                    const next = amountChange(editDraft.type, "compact", 0, e.target.value);
+                    if (next) setEditDraft({ ...editDraft, ...next });
+                  }} /></label>
             </div>
             <label className="grid gap-1 text-xs">Reference<input className="min-h-11 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.ref} onChange={(e) => setEditDraft({ ...editDraft, ref: e.target.value })} /></label>
             {["INCOME", "EXPENSE"].includes(String(mobileRecord.rawType).toUpperCase()) ? <label className="grid gap-1 text-xs">Category<select className="min-h-11 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.categoryId || ""} onChange={(e) => setEditDraft({ ...editDraft, categoryId: e.target.value || null, category: categoryNameById.get(e.target.value) || "" })}><option value="">Uncategorized</option>{Array.from(categoryNameById).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label> : null}
