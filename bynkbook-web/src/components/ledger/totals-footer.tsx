@@ -39,6 +39,7 @@ export function TotalsFooter(props: {
   canPrev: boolean;
   canNext: boolean;
 
+  movementLabels?: readonly [string, string];
   incomeText: ReactNode;
   expenseText: ReactNode;
   netText: ReactNode;
@@ -208,12 +209,12 @@ export function TotalsFooter(props: {
         ) : null}
 
         <div className="whitespace-nowrap">
-          <span className="mr-1">Income:</span>
+          <span className="mr-1">{props.movementLabels?.[0] ?? "Income"}</span>
           <span className="font-semibold text-bb-text">{incomeText}</span>
         </div>
 
         <div className="whitespace-nowrap">
-          <span className="mr-1">Expense:</span>
+          <span className="mr-1">{props.movementLabels?.[1] ?? "Expense"}</span>
           <span className="font-semibold text-bb-amount-negative">{expenseText}</span>
         </div>
 
