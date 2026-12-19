@@ -181,6 +181,7 @@ async function loadHandler(options: {
   matchGroupBankIds?: string[];
   bankMatchIds?: string[];
   activeGroupIds?: string[];
+  entryLinks?: { entry_id: string; match_group_id: string }[];
   bankTransactionsInActiveGroups?: string[];
   closedPeriodOk?: boolean;
   categorySuggestionsById?: Record<string, any[]>;
@@ -234,6 +235,9 @@ async function loadHandler(options: {
       }),
     },
     matchGroupEntry: {
+      findMany: vi.fn(async (args: any) => (options.entryLinks ?? []).filter((link) =>
+        args.where.match_group_id.in.includes(link.match_group_id) && args.where.entry_id.in.includes(link.entry_id)
+      )),
       findFirst: vi.fn(async () => null),
       create: vi.fn(async (args: any) => project(args?.data ?? {}, args?.select)),
     },
@@ -1095,7 +1099,22 @@ describe("bank transaction create-entry duplicate preflight", () => {
     expect(prisma.entry.create).not.toHaveBeenCalled();
   });
 
-  test("matched/manual candidate can still block duplicate creation", async () => {
+  test("a withdrawal cannot duplicate an incoming check with the same reference", async () => {
+    const rows = [tx("debit", "2026-09-22", "2026-09-22T12:00:00Z", { name: "Check 4885", amount_cents: -1038825n })];
+    const deposit = entry("deposit", "2026-09-10", 1038825n, { type: "INCOME", memo: "Ref: 4885" });
+    const { handler } = await loadHandler({ rows, entries: [deposit] });
+    expect((await handler(postCreateEntryEvent("debit", { autoMatch: true }))).statusCode).toBe(201);
+  });
+
+  test("only an active link to this specific ledger entry removes it from review", async () => {
+    const rows = [tx("new-debit", "2026-09-17", "2026-09-17T12:00:00Z", { name: "Zelle payment", amount_cents: -500000n })];
+    const entries = [entry("old-check", "2026-09-09", -500000n, { status: "EXPECTED" })];
+    const { handler } = await loadHandler({ rows, entries, activeGroupIds: ["active"],
+      entryLinks: [{ entry_id: "old-check", match_group_id: "active" }] });
+    expect((await handler(postCreateEntryEvent("new-debit", { autoMatch: false }))).statusCode).toBe(201);
+  });
+
+  test("an unrelated active group does not hide a manual candidate", async () => {
     const rows = [tx("bank-matched-manual", "2026-04-26", "2026-04-26T12:00:00.000Z", { name: "ACME SUPPLIES", amount_cents: -3300n })];
     const matchedManual = entry("entry-matched-manual", "2026-04-28", -3300n, {
       payee: "Acme Supplies",
