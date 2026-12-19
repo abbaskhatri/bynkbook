@@ -261,17 +261,25 @@ export async function handler(event: any) {
 
       const fromLeg = legs.find((l: any) => l.account_id === transfer.from_account_id);
       const toLeg = legs.find((l: any) => l.account_id === transfer.to_account_id);
-      if (!fromLeg || !toLeg) return json(409, { ok: false, error: "Transfer legs missing" });
+      if (!fromLeg || !toLeg || fromLeg.id === toLeg.id || legs.length !== 2 ||
+          fromLeg.deleted_at || toLeg.deleted_at || BigInt(fromLeg.amount_cents) >= 0n ||
+          BigInt(fromLeg.amount_cents) !== -BigInt(toLeg.amount_cents)) {
+        return json(409, { ok: false, error: "Transfer needs two active, balanced entries in different accounts." });
+      }
 
       const nextDate = body?.date !== undefined ? parseYmd(body.date) : fromLeg.date;
       if (!nextDate) return json(400, { ok: false, error: "date must be YYYY-MM-DD" });
 
-      const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: nextDate });
-      if (!cp.ok) return cp.response;
+      // A new posting date must not move either original leg out of a closed period.
+      for (const dateInput of new Set([fromLeg.date, toLeg.date, nextDate].map(d => new Date(d).toISOString().slice(0, 10)))) {
+        const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput });
+        if (!cp.ok) return cp.response;
+      }
 
-      const nextToAccountId = body?.to_account_id !== undefined ? String(body.to_account_id ?? "").trim() : transfer.to_account_id;
+      const counterparty = acct === transfer.from_account_id ? transfer.to_account_id : transfer.from_account_id;
+      const nextToAccountId = body?.to_account_id !== undefined ? String(body.to_account_id ?? "").trim() : counterparty;
       if (!nextToAccountId) return json(400, { ok: false, error: "to_account_id is required" });
-      if (nextToAccountId === transfer.from_account_id) return json(400, { ok: false, error: "to_account_id must be different from from account" });
+      if (nextToAccountId === acct) return json(400, { ok: false, error: "Select a different transfer account." });
 
       const toOk = await requireAccountInBusiness(prisma, biz, nextToAccountId);
       if (!toOk) return json(400, { ok: false, error: "Invalid to_account_id" });
@@ -284,6 +292,7 @@ export async function handler(event: any) {
 
       let nextSigned: bigint;
       if (amtSigned === null) {
+        if (body?.amount_cents !== undefined) return json(400, { ok: false, error: "amount_cents must be an integer" });
         // Derive current account leg amount from existing legs:
         const legForAcct = legs.find((l: any) => l.account_id === acct);
         if (!legForAcct) return json(409, { ok: false, error: "Transfer leg for this account missing" });
@@ -315,7 +324,7 @@ export async function handler(event: any) {
         });
 
         // Reuse the two existing leg rows; set account_id + amount deterministically.
-        // from-leg always carries -amtAbs (debit), to-leg always carries +amtAbs (credit).
+        // The source decreases and the destination increases.
         await tx.entry.updateMany({
           where: { id: fromLeg.id, business_id: biz, transfer_id: tid },
           data: {
