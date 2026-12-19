@@ -1,4 +1,13 @@
 import type { UiType } from "./helpers";
+import { parsePlanningAmount } from "../money";
+
+// A blank filter is off. A malformed amount must not silently match all rows.
+export function filterCents(input: string) {
+  const value = input.trim();
+  if (!value) return null;
+  const magnitude = value.replace(/^\((.*)\)$/, "$1").replace(/^[+-]/, "");
+  return parsePlanningAmount(magnitude) ?? Number.NaN;
+}
 
 export const layouts = {
   simple: ["Money in", "Money out"],
