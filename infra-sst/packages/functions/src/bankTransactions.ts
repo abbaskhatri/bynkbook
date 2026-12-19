@@ -504,6 +504,7 @@ async function findPossibleCreateEntryDuplicates(args: {
   accountId: string;
   bankTransactionId: string;
   bankTxn: any;
+  activeGroupIds: string[];
   entryAmountCents: bigint;
   entryDateYmd: string;
 }) {
@@ -511,8 +512,6 @@ async function findPossibleCreateEntryDuplicates(args: {
   const entryDate = dateOnlyUtc(entryDateYmd);
   if (Number.isNaN(entryDate.getTime())) return [];
 
-  const bankAbs = absBig(BigInt(bankTxn.amount_cents));
-  const amountCandidates = Array.from(new Set([entryAmountCents, bankAbs, -bankAbs].map((v) => v.toString()))).map((v) => BigInt(v));
   // Include the full reference-match window used by reconciliation. A review
   // candidate is not permission to create a second ledger entry.
   const duplicateWindowDays = 45;
@@ -526,7 +525,7 @@ async function findPossibleCreateEntryDuplicates(args: {
         gte: addUtcDays(entryDate, -duplicateWindowDays),
         lte: addUtcDays(entryDate, duplicateWindowDays),
       },
-      amount_cents: { in: amountCandidates },
+      amount_cents: entryAmountCents,
     } as any,
     select: {
       id: true,
@@ -555,7 +554,21 @@ async function findPossibleCreateEntryDuplicates(args: {
   const bankCheckRef = extractCheckNumberFromBankTransaction(bankTxn);
   const bankRef = bankCheckRef || extractRefFromText(bankFullText);
 
+  const linked = rows.length && args.activeGroupIds.length
+    ? await prisma.matchGroupEntry.findMany({
+        where: {
+          business_id: businessId,
+          account_id: accountId,
+          entry_id: { in: rows.map((row: any) => row.id) },
+          match_group_id: { in: args.activeGroupIds },
+        },
+        select: { entry_id: true },
+      })
+    : [];
+  const matchedIds = new Set(linked.map((link: any) => link.entry_id));
+
   return rows
+    .filter((entry: any) => !matchedIds.has(entry.id))
     // An entry already linked to any bank transaction is a different real-world
     // transaction by definition — including recurring charges with same amount/payee.
     .filter((entry: any) => !String(entry?.sourceBankTransactionId ?? "").trim())
@@ -1224,6 +1237,7 @@ export async function handler(event: any) {
             accountId,
             bankTransactionId: bankId,
             bankTxn,
+            activeGroupIds,
             entryAmountCents,
             entryDateYmd,
           });
@@ -1599,6 +1613,7 @@ export async function handler(event: any) {
         accountId,
         bankTransactionId,
         bankTxn,
+        activeGroupIds,
         entryAmountCents,
         entryDateYmd,
       });
