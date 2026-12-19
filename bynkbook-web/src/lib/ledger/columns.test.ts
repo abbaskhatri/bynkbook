@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { amountChange, columnFor, filterCents, layouts, pageMovements, readLayout, signedDecimal } from "./columns";
+import { amountChange, columnFor, filterCents, layouts, pageMovements, readLayout, signedDecimal, transferEdit } from "./columns";
 import { parseMoneyToCents } from "../money";
 
 describe("Ledger layouts", () => {
+  it("sends the same two accounts and sign when editing from either ledger", () => {
+    const expected = { scope: "A", destination: "B", cents: -1500 };
+    expect(transferEdit("A", "B", "OUT", -1500)).toEqual(expected);
+    expect(transferEdit("B", "A", "IN", 1500)).toEqual(expected);
+    expect(transferEdit("B", "A", "IN", -1500)).toEqual({ ...expected, cents: 1500 });
+    expect(transferEdit("A", "A", "OUT", -1500)).toBeNull();
+    expect(transferEdit("B", null, "IN", 1500)).toBeNull();
+  });
   it("filters absolute cents including pasted ledger currency and rejects invalid filters", () => {
     expect(filterCents(" ($1,234.56) ")).toBe(123456);
     expect(filterCents("-25.01")).toBe(2501);
