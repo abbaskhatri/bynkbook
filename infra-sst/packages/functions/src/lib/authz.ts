@@ -428,3 +428,8 @@ export async function canReadFeatures(prisma: any, businessId: string, role: str
   const policy = await getPolicyForRole(prisma, businessId, role);
   return features.every((feature) => policyAllows(policy[feature] ?? "NONE", "VIEW"));
 }
+
+export async function ledgerAccess(prisma: any, businessId: string, role: string) {
+  const policy = await getPolicyForRole(prisma, businessId, role);
+  return { view: policyAllows(policy.ledger, "VIEW"), write: policyAllows(policy.ledger, "FULL") };
+}

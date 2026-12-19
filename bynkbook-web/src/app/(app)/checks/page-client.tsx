@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2, ExternalLink, FileCheck2, Loader2, MoreHorizontal, Printer, Settings2, ShieldCheck, XCircle } from "lucide-react";
 
@@ -23,9 +23,10 @@ import {
 } from "@/lib/api/checks";
 import { listVendors, type Vendor } from "@/lib/api/vendors";
 import { appErrorMessageOrNull } from "@/lib/errors/app-error";
-import { buildSslt104Html, openSslt104PrintWindow, reserveSslt104PrintWindow } from "@/lib/checks/sslt104";
+import { buildSslt104Html, prepareSslt104Preview, openSslt104PrintWindow, reserveSslt104PrintWindow } from "@/lib/checks/sslt104";
 import { formatDateOnlyShort, isFutureDateOnly, localTodayDateOnly } from "@/lib/dateOnly";
-import { formatUsd, parseMoneyToCents, toBigIntSafe } from "@/lib/money";
+import { formatUsd, parsePlanningAmount, toBigIntSafe } from "@/lib/money";
+import { checkAllocations } from "@/lib/checks/allocations";
 import { useAccounts } from "@/lib/queries/useAccounts";
 import { useBusinesses } from "@/lib/queries/useBusinesses";
 
@@ -54,7 +55,8 @@ export default function ChecksPageClient() {
   const businessId = urlBusinessId ?? businessesQ.data?.[0]?.id ?? null;
   const business = useMemo(() => (businessesQ.data ?? []).find((item: any) => item.id === businessId), [businessId, businessesQ.data]);
   const role = String(business?.role ?? "").toUpperCase();
-  const canWrite = ["OWNER", "ADMIN", "BOOKKEEPER", "ACCOUNTANT"].includes(role);
+  const [registerWritable, setRegisterWritable] = useState(false);
+  const canWrite = registerWritable && ["OWNER", "ADMIN", "BOOKKEEPER", "ACCOUNTANT"].includes(role);
   const accountsQ = useAccounts(businessId);
   const checkingAccounts = useMemo(
     () => (accountsQ.data ?? []).filter((account) => account.type === "CHECKING" && !account.archived_at),
@@ -87,6 +89,9 @@ export default function ChecksPageClient() {
   const [categoryId, setCategoryId] = useState("");
   const [bills, setBills] = useState<Bill[]>([]);
   const [billsLoading, setBillsLoading] = useState(false);
+  const billRequest = useRef(0);
+  const [billError, setBillError] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
   const [allocationByBill, setAllocationByBill] = useState<Record<string, string>>({});
 
   const [printConfirmOpen, setPrintConfirmOpen] = useState(false);
@@ -97,7 +102,7 @@ export default function ChecksPageClient() {
   const settingByAccount = useMemo(() => new Map(settings.map((setting) => [setting.account_id, setting])), [settings]);
   const selectedSetting = accountId ? settingByAccount.get(accountId) : undefined;
   const allocationsTotal = useMemo(
-    () => Object.values(allocationByBill).reduce((sum, value) => sum + BigInt(Math.max(0, parseMoneyToCents(value))), 0n),
+    () => Object.values(allocationByBill).reduce((sum, value) => sum + BigInt(parsePlanningAmount(value) ?? 0), 0n),
     [allocationByBill]
   );
 
@@ -112,10 +117,14 @@ export default function ChecksPageClient() {
         listCategories(businessId, { includeArchived: false }),
       ]);
       setChecks(checkResult.checks ?? []);
+      setRegisterWritable(checkResult.can_write === true);
+      setHasMore(!!checkResult.has_more);
       setSettings(checkResult.settings ?? []);
       setVendors(vendorResult.vendors ?? []);
       setCategories(categoryResult.rows ?? []);
+
     } catch (err) {
+      setRegisterWritable(false);
       setError(appErrorMessageOrNull(err) ?? "Checks could not be loaded.");
     } finally {
       setLoading(false);
@@ -125,21 +134,20 @@ export default function ChecksPageClient() {
   useEffect(() => { void refresh(); }, [refresh]);
 
   async function loadBills(nextVendorId: string) {
-    if (!businessId || !nextVendorId) {
-      setBills([]);
-      setAllocationByBill({});
-      return;
-    }
-    setBillsLoading(true);
+    const request = ++billRequest.current;
+    setBills([]);
+    setAllocationByBill({});
+    setBillError(false);
+    setError(null);
+    setBillsLoading(!!businessId && !!nextVendorId);
+    if (!businessId || !nextVendorId) return;
     try {
-      const result = await listBillsByVendor({ businessId, vendorId: nextVendorId, status: "open", limit: 100 });
-      setBills((result.bills ?? []).filter((bill) => outstandingCents(bill) > 0n));
-      setAllocationByBill({});
-    } catch (err) {
-      setError(appErrorMessageOrNull(err) ?? "Open bills could not be loaded.");
-      setBills([]);
+      const result = await listBillsByVendor({ businessId, vendorId: nextVendorId, status: "open", limit: 200 });
+      if (request === billRequest.current) setBills((result.bills ?? []).filter((bill) => outstandingCents(bill) > 0n));
+    } catch {
+      if (request === billRequest.current) setBillError(true);
     } finally {
-      setBillsLoading(false);
+      if (request === billRequest.current) setBillsLoading(false);
     }
   }
 
@@ -154,6 +162,10 @@ export default function ChecksPageClient() {
   }
 
   function resetComposer(targetAccountId: string) {
+    billRequest.current++;
+    setBillError(false);
+    setBillsLoading(false);
+    setError(null);
     const setting = settingByAccount.get(targetAccountId);
     setAccountId(targetAccountId);
     setCheckNumber(setting?.next_check_number ?? "");
@@ -254,11 +266,9 @@ export default function ChecksPageClient() {
   function handleVendorChange(nextVendorId: string) {
     setVendorId(nextVendorId);
     const vendor = vendors.find((item) => item.id === nextVendorId);
-    if (vendor) {
-      setPayeeName(vendor.name);
-      setPayeeAddress(vendor.address ?? "");
-      setCategoryId(vendor.default_category_id ?? "");
-    }
+    setPayeeName(vendor?.name ?? "");
+    setPayeeAddress(vendor?.address ?? "");
+    setCategoryId(vendor?.default_category_id ?? "");
     void loadBills(nextVendorId);
   }
 
@@ -272,15 +282,25 @@ export default function ChecksPageClient() {
   }
 
   async function createAndPrint() {
-    if (!businessId || !selectedSetting) return;
-    const cents = parseMoneyToCents(amount);
-    if (!payeeName.trim() || cents <= 0) {
+    if (!businessId || !selectedSetting || busy || billsLoading || billError) return;
+    const cents = parsePlanningAmount(amount);
+    if (!payeeName.trim() || !cents) {
       setError("Enter a payee and a valid check amount.");
+      return;
+    }
+    const allocations = checkAllocations(allocationByBill, new Map(bills.map(b => [b.id, outstandingCents(b)])), cents);
+    if (!allocations) {
+      setError("Enter a positive amount within each selected bill’s balance. The total cannot exceed the check amount.");
       return;
     }
     let previewWindow: Window | null = null;
     try {
       previewWindow = reserveSslt104PrintWindow();
+      prepareSslt104Preview(previewWindow, {
+        check: { ...alignmentSample().check, check_number: checkNumber, issued_date: issuedDate, payee_name: payeeName.trim(),
+          payee_address: payeeAddress.trim(), amount_cents: String(cents), memo: memo.trim() },
+        businessName: business?.name ?? "Bynkbook business", setting: selectedSetting, calibration: true,
+      });
     } catch (err) {
       setError(appErrorMessageOrNull(err) ?? "Allow pop-ups to open the check preview.");
       return;
@@ -288,9 +308,7 @@ export default function ChecksPageClient() {
     setBusy(true);
     setError(null);
     try {
-      const allocations = Object.entries(allocationByBill)
-        .map(([bill_id, value]) => ({ bill_id, applied_amount_cents: parseMoneyToCents(value) }))
-        .filter((item) => item.applied_amount_cents > 0);
+
       const result = await createCheckDraft({
         businessId,
         account_id: accountId,
@@ -305,6 +323,7 @@ export default function ChecksPageClient() {
         bill_allocations: allocations,
       });
       setComposerOpen(false);
+      void refresh();
       openSslt104PrintWindow({ check: result.check, businessName: business?.name ?? "Bynkbook business", setting: selectedSetting }, previewWindow);
       setPendingPrintedCheck(result.check);
       setPrintConfirmOpen(true);
@@ -316,7 +335,16 @@ export default function ChecksPageClient() {
     }
   }
 
+  function confirmDraft(check: CheckPayment) {
+    if (!canWrite || check.status !== "DRAFT" || busy) return;
+    setError(null);
+    setPendingPrintedCheck(check);
+    setPrintConfirmOpen(true);
+  }
+
   function printExisting(check: CheckPayment) {
+    if (!canWrite || busy || !["DRAFT", "OUTSTANDING"].includes(check.status)) return;
+    setError(null);
     const setting = settingByAccount.get(check.account_id);
     if (!setting) {
       openSetup(check.account_id);
@@ -332,7 +360,7 @@ export default function ChecksPageClient() {
   }
 
   async function confirmPrinted() {
-    if (!businessId || !pendingPrintedCheck) return;
+    if (!businessId || !pendingPrintedCheck || !canWrite || busy) return;
     setBusy(true);
     try {
       await confirmCheckPrint(businessId, pendingPrintedCheck.id);
@@ -347,7 +375,7 @@ export default function ChecksPageClient() {
   }
 
   async function submitVoid() {
-    if (!businessId || !voidTarget) return;
+    if (!businessId || !voidTarget || !canWrite || busy) return;
     setBusy(true);
     try {
       await voidCheck(businessId, voidTarget.id, voidReason);
@@ -363,8 +391,9 @@ export default function ChecksPageClient() {
     }
   }
 
-  const inputAmountCents = BigInt(Math.max(0, parseMoneyToCents(amount)));
+  const inputAmountCents = BigInt(parsePlanningAmount(amount) ?? 0);
   const composerIsPostDated = isFutureDateOnly(issuedDate);
+  const reprinting = pendingPrintedCheck?.stored_status === "PRINTED";
   const pendingIsPostDated = isFutureDateOnly(pendingPrintedCheck?.issued_date);
 
   return (
@@ -397,11 +426,11 @@ export default function ChecksPageClient() {
         <EmptyStateCard title="No checks yet" description="Create a check for any payee, or link it to a vendor and open bills when useful." primary={{ label: "Create your first check", onClick: openComposer }} secondary={checkingAccounts.length ? { label: "Configure check stock", onClick: () => openSetup() } : null} />
       ) : (
         <section className="overflow-hidden rounded-xl border border-bb-border bg-bb-surface-card shadow-sm">
-          <div className="flex items-center justify-between border-b border-bb-border px-4 py-3"><div><h2 className="text-sm font-semibold text-bb-text">Check register</h2><p className="mt-0.5 text-xs text-bb-text-muted">Outstanding checks reconcile through the normal bank workflow.</p></div><Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={loading}>{loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Refresh"}</Button></div>
+          <div className="flex items-center justify-between border-b border-bb-border px-4 py-3"><div><h2 className="text-sm font-semibold text-bb-text">Check register</h2><p className="mt-0.5 text-xs text-bb-text-muted">{hasMore ? "Showing the 250 most recent checks." : "Outstanding checks reconcile through the normal bank workflow."}</p></div><Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={loading}>{loading ? <Loader2 className="h-4 w-4 animate-spin" /> : "Refresh"}</Button></div>
           <div className="divide-y divide-bb-border md:hidden">
-            {checks.map((check) => <div key={check.id} className="p-4"><div className="flex items-start justify-between gap-3"><div><div className="text-sm font-semibold text-bb-text">#{check.check_number} · {check.payee_name}</div><div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-bb-text-muted"><span>{check.issued_date}</span>{isFutureDateOnly(check.issued_date) && check.status !== "VOIDED" ? <PostDatedBadge /> : null}<span>· {check.account_name}</span></div></div><div className="text-right"><div className="text-sm font-semibold text-bb-text">{formatUsd(toBigIntSafe(check.amount_cents))}</div><span className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClasses(check.status)}`}>{check.status.toLowerCase()}</span></div></div><div className="mt-3 flex gap-2"><Button variant="outline" size="sm" onClick={() => printExisting(check)} disabled={check.status === "VOIDED" || check.status === "CLEARED"}><Printer className="h-3.5 w-3.5" /> {check.status === "DRAFT" ? "Print" : "Reprint"}</Button>{check.status !== "VOIDED" && check.status !== "CLEARED" ? <Button variant="ghost" size="sm" onClick={() => { setVoidTarget(check); setVoidReason(check.status === "DRAFT" ? "Physical check not used" : "Void requested"); }}>Void</Button> : null}</div></div>)}
+            {checks.map((check) => <div key={check.id} className="p-4"><div className="flex items-start justify-between gap-3"><div><div className="text-sm font-semibold text-bb-text">#{check.check_number} · {check.payee_name}</div><div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-bb-text-muted"><span>{check.issued_date}</span>{isFutureDateOnly(check.issued_date) && check.status !== "VOIDED" ? <PostDatedBadge /> : null}<span>· {check.account_name}</span></div></div><div className="text-right"><div className="text-sm font-semibold text-bb-text">{formatUsd(toBigIntSafe(check.amount_cents))}</div><span className={`mt-1 inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClasses(check.status)}`}>{check.status.toLowerCase()}</span></div></div><div className="mt-3 flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => printExisting(check)} disabled={!canWrite || busy || check.status === "VOIDED" || check.status === "CLEARED"}><Printer className="h-3.5 w-3.5" /> {check.status === "DRAFT" ? "Print" : "Reprint"}</Button>{canWrite && check.status === "DRAFT" && <Button variant="outline" size="sm" disabled={busy} onClick={() => confirmDraft(check)}>Already printed?</Button>}{canWrite && check.status !== "VOIDED" && check.status !== "CLEARED" ? <Button variant="ghost" size="sm" onClick={() => { setError(null); setVoidTarget(check); setVoidReason(check.status === "DRAFT" ? "Physical check not used" : "Void requested"); }}>Void</Button> : null}</div></div>)}
           </div>
-          <div className="hidden overflow-x-auto md:block"><table className="w-full text-left text-sm"><thead className="bg-bb-table-header text-xs text-bb-text-muted"><tr><th className="px-4 py-2.5 font-medium">Check</th><th className="px-4 py-2.5 font-medium">Date</th><th className="px-4 py-2.5 font-medium">Payee</th><th className="px-4 py-2.5 font-medium">Account</th><th className="px-4 py-2.5 text-right font-medium">Amount</th><th className="px-4 py-2.5 font-medium">Status</th><th className="w-32 px-4 py-2.5"><span className="sr-only">Actions</span></th></tr></thead><tbody className="divide-y divide-bb-border">{checks.map((check) => <tr key={check.id} className="hover:bg-bb-table-row-hover"><td className="px-4 py-3 font-medium text-bb-text">#{check.check_number}</td><td className="px-4 py-3 text-bb-text-muted"><div className="flex flex-col items-start gap-1"><span>{check.issued_date}</span>{isFutureDateOnly(check.issued_date) && check.status !== "VOIDED" ? <PostDatedBadge /> : null}</div></td><td className="max-w-64 truncate px-4 py-3 text-bb-text"><div className="font-medium">{check.payee_name}</div><div className="truncate text-xs text-bb-text-muted">{check.memo || check.purpose.replaceAll("_", " ").toLowerCase()}</div></td><td className="px-4 py-3 text-bb-text-muted">{check.account_name}</td><td className="px-4 py-3 text-right font-semibold text-bb-text">{formatUsd(toBigIntSafe(check.amount_cents))}</td><td className="px-4 py-3"><span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClasses(check.status)}`}>{check.status.toLowerCase()}</span></td><td className="px-4 py-3"><div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={() => printExisting(check)} disabled={check.status === "VOIDED" || check.status === "CLEARED"} title={check.status === "DRAFT" ? "Print check" : "Reprint check"}><Printer className="h-4 w-4" /></Button>{check.status !== "VOIDED" && check.status !== "CLEARED" ? <Button variant="ghost" size="sm" onClick={() => { setVoidTarget(check); setVoidReason(check.status === "DRAFT" ? "Physical check not used" : "Void requested"); }} title="Void check"><XCircle className="h-4 w-4" /></Button> : <Button variant="ghost" size="sm" disabled><MoreHorizontal className="h-4 w-4" /></Button>}</div></td></tr>)}</tbody></table></div>
+          <div className="hidden overflow-x-auto md:block"><table className="w-full text-left text-sm"><thead className="bg-bb-table-header text-xs text-bb-text-muted"><tr><th className="px-4 py-2.5 font-medium">Check</th><th className="px-4 py-2.5 font-medium">Date</th><th className="px-4 py-2.5 font-medium">Payee</th><th className="px-4 py-2.5 font-medium">Account</th><th className="px-4 py-2.5 text-right font-medium">Amount</th><th className="px-4 py-2.5 font-medium">Status</th><th className="w-32 px-4 py-2.5"><span className="sr-only">Actions</span></th></tr></thead><tbody className="divide-y divide-bb-border">{checks.map((check) => <tr key={check.id} className="hover:bg-bb-table-row-hover"><td className="px-4 py-3 font-medium text-bb-text">#{check.check_number}</td><td className="px-4 py-3 text-bb-text-muted"><div className="flex flex-col items-start gap-1"><span>{check.issued_date}</span>{isFutureDateOnly(check.issued_date) && check.status !== "VOIDED" ? <PostDatedBadge /> : null}</div></td><td className="max-w-64 truncate px-4 py-3 text-bb-text"><div className="font-medium">{check.payee_name}</div><div className="truncate text-xs text-bb-text-muted">{check.memo || check.purpose.replaceAll("_", " ").toLowerCase()}</div></td><td className="px-4 py-3 text-bb-text-muted">{check.account_name}</td><td className="px-4 py-3 text-right font-semibold text-bb-text">{formatUsd(toBigIntSafe(check.amount_cents))}</td><td className="px-4 py-3"><span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusClasses(check.status)}`}>{check.status.toLowerCase()}</span></td><td className="px-4 py-3"><div className="flex justify-end gap-1"><Button variant="ghost" size="sm" onClick={() => printExisting(check)} disabled={!canWrite || busy || check.status === "VOIDED" || check.status === "CLEARED"} title={check.status === "DRAFT" ? "Print check" : "Reprint check"}><Printer className="h-4 w-4" /></Button>{canWrite && check.status === "DRAFT" && <Button variant="outline" size="sm" disabled={busy} onClick={() => confirmDraft(check)}>Already printed?</Button>}{canWrite && check.status !== "VOIDED" && check.status !== "CLEARED" ? <Button variant="ghost" size="sm" onClick={() => { setError(null); setVoidTarget(check); setVoidReason(check.status === "DRAFT" ? "Physical check not used" : "Void requested"); }} title="Void check"><XCircle className="h-4 w-4" /></Button> : <Button variant="ghost" size="sm" disabled><MoreHorizontal className="h-4 w-4" /></Button>}</div></td></tr>)}</tbody></table></div>
         </section>
       )}
 
@@ -434,7 +463,8 @@ export default function ChecksPageClient() {
         </div>
       </AppDialog>
 
-      <AppDialog open={composerOpen} onClose={() => !busy && setComposerOpen(false)} title="Create check" description="Pay anyone. Vendor and bill links are optional." size="xl" footer={<div className="flex w-full items-center justify-between"><div className="text-xs text-bb-text-muted">Print at 100% / Actual Size</div><div className="flex gap-2"><Button variant="outline" onClick={() => setComposerOpen(false)} disabled={busy}>Cancel</Button><Button onClick={() => void createAndPrint()} disabled={busy || !selectedSetting || !payeeName.trim() || parseMoneyToCents(amount) <= 0}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Preview & print</Button></div></div>}>
+      <AppDialog open={composerOpen} onClose={() => !busy && setComposerOpen(false)} title="Create check" description="Pay anyone. Vendor and bill links are optional." size="xl" footer={<div className="flex w-full items-center justify-between"><div className="text-xs text-bb-text-muted">Print at 100% / Actual Size</div><div className="flex gap-2"><Button variant="outline" onClick={() => setComposerOpen(false)} disabled={busy}>Cancel</Button><Button onClick={() => void createAndPrint()} disabled={busy || !selectedSetting || !payeeName.trim() || billsLoading || billError || !parsePlanningAmount(amount)}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />} Preview & print</Button></div></div>}>
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3"><div className="sm:col-span-2"><label className={labelClass}>Checking account</label><select className={fieldClass} value={accountId} onChange={(event) => { const next = event.target.value; setAccountId(next); const setting = settingByAccount.get(next); if (!setting) { setComposerOpen(false); openSetup(next); } else setCheckNumber(setting.next_check_number); }}>{checkingAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></div><div><label className={labelClass}>Physical check number</label><Input className={fieldClass} inputMode="numeric" value={checkNumber} onChange={(event) => setCheckNumber(event.target.value.replace(/\D/g, ""))} /></div></div>
           <div className="grid gap-3 sm:grid-cols-2"><div><label className={labelClass}>Link to vendor (optional)</label><select className={fieldClass} value={vendorId} onChange={(event) => handleVendorChange(event.target.value)}><option value="">No vendor — pay anyone</option>{vendors.map((vendor) => <option key={vendor.id} value={vendor.id}>{vendor.name}</option>)}</select></div><div><label className={labelClass}><span className="flex items-center gap-2">Check date {composerIsPostDated ? <PostDatedBadge /> : null}</span></label><Input className={fieldClass} type="date" value={issuedDate} onChange={(event) => setIssuedDate(event.target.value)} /></div></div>
@@ -442,15 +472,54 @@ export default function ChecksPageClient() {
           <div className="grid gap-3 sm:grid-cols-2"><div><label className={labelClass}>Pay to the order of</label><Input className={fieldClass} value={payeeName} onChange={(event) => setPayeeName(event.target.value)} placeholder="Person or business name" /></div><div><label className={labelClass}>Amount</label><Input className={fieldClass} inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" /></div></div>
           <div><label className={labelClass}>Payee address (optional)</label><textarea className={`${fieldClass} h-20 resize-none py-2`} value={payeeAddress} onChange={(event) => setPayeeAddress(event.target.value)} placeholder="Printed beneath the payee name" /></div>
           <div className="grid gap-3 sm:grid-cols-2"><div><label className={labelClass}>Category (optional)</label><select className={fieldClass} value={categoryId} onChange={(event) => setCategoryId(event.target.value)}><option value="">Categorize later</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></div><div><label className={labelClass}>Memo (optional)</label><Input className={fieldClass} value={memo} onChange={(event) => setMemo(event.target.value)} placeholder="Reason for payment" /></div></div>
-          {vendorId ? <DialogSection title="Apply to open bills (optional)" action={allocationsTotal > 0n ? <Button variant="ghost" size="sm" onClick={() => setAmount((Number(allocationsTotal) / 100).toFixed(2))}>Use selected total</Button> : null}>{billsLoading ? <div className="flex items-center gap-2 py-3 text-sm text-bb-text-muted"><Loader2 className="h-4 w-4 animate-spin" /> Loading open bills…</div> : bills.length === 0 ? <p className="py-2 text-sm text-bb-text-muted">No open bills. The check can still be recorded as a payment on account.</p> : <div className="space-y-2">{bills.map((bill) => { const selected = allocationByBill[bill.id] !== undefined; return <div key={bill.id} className="flex flex-col gap-2 rounded-md border border-bb-border p-3 sm:flex-row sm:items-center"><label className="flex min-w-0 flex-1 items-start gap-3"><input className="mt-1 h-4 w-4" type="checkbox" checked={selected} onChange={(event) => setBillSelected(bill, event.target.checked)} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-bb-text">{bill.memo || "Invoice"}</span><span className="block text-xs text-bb-text-muted">Due {bill.due_date} · {formatUsd(outstandingCents(bill))} outstanding</span></span></label>{selected ? <Input className="h-9 w-full sm:w-32" inputMode="decimal" value={allocationByBill[bill.id]} onChange={(event) => setAllocationByBill((current) => ({ ...current, [bill.id]: event.target.value }))} aria-label={`Amount applied to ${bill.memo || "invoice"}`} /> : null}</div>; })}<div className="flex justify-between border-t border-bb-border pt-2 text-xs"><span className="text-bb-text-muted">Selected bill total</span><strong className={allocationsTotal > inputAmountCents ? "text-bb-status-danger-fg" : "text-bb-text"}>{formatUsd(allocationsTotal)}</strong></div>{allocationsTotal > inputAmountCents ? <p className="text-xs text-bb-status-danger-fg">Selected bill amounts exceed the check amount.</p> : null}</div>}</DialogSection> : null}
+          {vendorId ? <DialogSection title="Apply to open bills (optional)" action={allocationsTotal > 0n ? <Button variant="ghost" size="sm" onClick={() => setAmount((Number(allocationsTotal) / 100).toFixed(2))}>Use selected total</Button> : null}>{billsLoading ? <div className="flex items-center gap-2 py-3 text-sm text-bb-text-muted"><Loader2 className="h-4 w-4 animate-spin" /> Loading open bills…</div> : billError ? <p role="alert">Could not load open bills. <Button variant="outline" onClick={() => void loadBills(vendorId)}>Retry</Button></p> : bills.length === 0 ? <p className="py-2 text-sm text-bb-text-muted">No open bills. The check can still be recorded as a payment on account.</p> : <div className="space-y-2">{bills.length >= 200 && <p>Showing the first 200 open bills.</p>}{bills.map((bill) => { const selected = allocationByBill[bill.id] !== undefined; return <div key={bill.id} className="flex flex-col gap-2 rounded-md border border-bb-border p-3 sm:flex-row sm:items-center"><label className="flex min-w-0 flex-1 items-start gap-3"><input className="mt-1 h-4 w-4" type="checkbox" checked={selected} onChange={(event) => setBillSelected(bill, event.target.checked)} /><span className="min-w-0"><span className="block truncate text-sm font-medium text-bb-text">{bill.memo || "Invoice"}</span><span className="block text-xs text-bb-text-muted">Due {bill.due_date} · {formatUsd(outstandingCents(bill))} outstanding</span></span></label>{selected ? <Input className="h-9 w-full sm:w-32" inputMode="decimal" value={allocationByBill[bill.id]} onChange={(event) => setAllocationByBill((current) => ({ ...current, [bill.id]: event.target.value }))} aria-label={`Amount applied to ${bill.memo || "invoice"}`} /> : null}</div>; })}<div className="flex justify-between border-t border-bb-border pt-2 text-xs"><span className="text-bb-text-muted">Selected bill total</span><strong className={allocationsTotal > inputAmountCents ? "text-bb-status-danger-fg" : "text-bb-text"}>{formatUsd(allocationsTotal)}</strong></div>{allocationsTotal > inputAmountCents ? <p className="text-xs text-bb-status-danger-fg">Selected bill amounts exceed the check amount.</p> : null}</div>}</DialogSection> : null}
         </div>
       </AppDialog>
 
-      <AppDialog open={printConfirmOpen} onClose={() => !busy && setPrintConfirmOpen(false)} title="Did the check print correctly?" description={`Check #${pendingPrintedCheck?.check_number ?? ""} is not finalized until you confirm.`} size="sm" disableOverlayClose footer={<div className="flex w-full flex-col gap-2 sm:flex-row sm:justify-end"><Button variant="outline" onClick={() => { setPrintConfirmOpen(false); setPendingPrintedCheck(null); }} disabled={busy}>Decide later</Button><Button variant="outline" onClick={() => { if (pendingPrintedCheck) { setVoidTarget(pendingPrintedCheck); setVoidReason("Physical check misprinted"); } }} disabled={busy}>Misprinted — void it</Button><Button onClick={() => void confirmPrinted()} disabled={busy}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />} Printed correctly</Button></div>}>
-        <div className="space-y-3"><DialogNotice tone="warning">Confirm only after checking the physical page. Confirmation records the ledger payment; this physical check number is already reserved and will not be reused.</DialogNotice>{pendingIsPostDated ? <DialogNotice tone="warning"><strong>This check is post-dated for {formatDateOnlyShort(pendingPrintedCheck?.issued_date)}.</strong> Confirming creates the ledger entry with that future date.</DialogNotice> : null}</div>
+      <AppDialog
+        open={printConfirmOpen}
+        onClose={() => !busy && setPrintConfirmOpen(false)}
+        title={reprinting ? "Did the reprint come out correctly?" : "Did the check print correctly?"}
+        description={`Check #${pendingPrintedCheck?.check_number ?? ""} for ${pendingPrintedCheck?.payee_name ?? ""} - ${formatUsd(toBigIntSafe(pendingPrintedCheck?.amount_cents ?? "0"))}`}
+        size="sm"
+        disableOverlayClose
+        footer={
+          <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+            <Button variant="outline" onClick={() => { setPrintConfirmOpen(false); setPendingPrintedCheck(null); }} disabled={busy}>
+              Decide later
+            </Button>
+            {!reprinting && (
+              <Button variant="outline" disabled={busy || !canWrite} onClick={() => {
+                if (!pendingPrintedCheck) return;
+                setError(null);
+                setVoidTarget(pendingPrintedCheck);
+                setVoidReason("Physical check misprinted");
+              }}>Misprinted - void it</Button>
+            )}
+            <Button onClick={() => void confirmPrinted()} disabled={busy || !canWrite}>
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle2 className="h-4 w-4" />}
+              {reprinting ? "Confirm reprint" : "Printed correctly"}
+            </Button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          {error && <p role="alert">{error}</p>}
+          <DialogNotice tone="warning">
+            {reprinting
+              ? "This payment is already recorded. Confirming only records the reprint. Keep just one usable copy."
+              : "Check the physical page first. Confirming records the payment in the ledger."}
+          </DialogNotice>
+          {!reprinting && pendingIsPostDated && (
+            <DialogNotice tone="warning">
+              <strong>This check is post-dated for {formatDateOnlyShort(pendingPrintedCheck?.issued_date)}.</strong> Confirming creates the ledger entry with that future date.
+            </DialogNotice>
+          )}
+        </div>
       </AppDialog>
 
       <AppDialog open={!!voidTarget} onClose={() => !busy && setVoidTarget(null)} title={`Void check #${voidTarget?.check_number ?? ""}?`} description="The number remains in the register and will never be reused." size="sm" tone="danger" footer={<div className="flex w-full justify-end gap-2"><Button variant="outline" onClick={() => setVoidTarget(null)} disabled={busy}>Cancel</Button><Button variant="destructive" onClick={() => void submitVoid()} disabled={busy || voidReason.trim().length < 3}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : null} Void check</Button></div>}>
+        {error && <p role="alert">{error}</p>}
         <div><label className={labelClass}>Reason</label><Input className={fieldClass} value={voidReason} onChange={(event) => setVoidReason(event.target.value)} autoFocus /></div>
       </AppDialog>
     </div>

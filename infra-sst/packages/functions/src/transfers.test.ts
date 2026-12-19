@@ -37,6 +37,7 @@ describe("transfer updates", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.legs.mockResolvedValue(legs);
+    mocks.update.mockResolvedValue({ count: 1 });
     mocks.closed.mockResolvedValue({ ok: true });
   });
 
@@ -44,6 +45,36 @@ describe("transfer updates", () => {
     expect((await edit(id, { amount_cents: amount })).statusCode).toBe(200);
     expect(mocks.update.mock.calls.map(([{ data }]) => [data.account_id, data.amount_cents]))
       .toEqual([["A", -1500n], ["B", 1500n]]);
+  });
+
+  it.each(["bankMatches", "matchGroupEntries"])("blocks a match on the other side via %s", async key => {
+    mocks.legs.mockResolvedValueOnce([legs[0], { ...legs[1], [key]: [{ id: "match" }] }]);
+    expect((await edit("A", { amount_cents: "-90" })).statusCode).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("fails the transaction if one leg changed before the write", async () => {
+    mocks.update.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    expect((await edit("A", { memo: "changed" })).statusCode).toBe(409);
+    expect(mocks.update.mock.calls[1][0].where.bankMatches).toEqual({ none: { voided_at: null } });
+  });
+
+  it("rejects impossible dates", async () => {
+    expect((await edit("B", { date: "2026-02-29" })).statusCode).toBe(400);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it.each(["DELETE", "POST"])("checks both dates on %s", async method => {
+    mocks.legs.mockResolvedValueOnce([legs[0], { ...legs[1], date: new Date("2026-02-01") }]);
+    mocks.closed.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, response: { statusCode: 409 } });
+    const response = await handler({
+      requestContext: { authorizer: { jwt: { claims: { sub: "owner" } } },
+        http: { method, path: method === "DELETE" ? "/transfers/t" : "/transfers/t/restore" } },
+      pathParameters: { accountId: "A", businessId: "biz", transferId: "t" },
+      body: "{}",
+    });
+    expect(response.statusCode).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   it("keeps a receiving-side memo edit balanced without an amount", async () => {

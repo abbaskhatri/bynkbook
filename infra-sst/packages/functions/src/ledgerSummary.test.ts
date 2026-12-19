@@ -44,12 +44,12 @@ async function loadHandler() {
           account_id: accountId,
           deleted_at: null,
           status: { notIn: inactiveStatuses },
-          type: { in: activeLedgerTypes },
+          AND: [{ OR: [{ payee: null }, { NOT: { payee: { startsWith: "Opening balance" } } }] }],
         });
 
         if (where.amount_cents?.gt === 0n) return { _sum: { amount_cents: 5000n } };
         if (where.amount_cents?.lt === 0n) return { _sum: { amount_cents: -1200n } };
-        if (where.date?.lte && !where.date?.gte) return { _sum: { amount_cents: 3300n } };
+        if (where.type?.not === "OPENING") return { _sum: { amount_cents: where.date.lte < where.date.gte ? 0n : 3300n } };
         return { _sum: { amount_cents: 3800n } };
       }),
     },
@@ -69,25 +69,33 @@ afterEach(() => {
 });
 
 describe("ledger summary active accounting totals", () => {
-  test("excludes inactive and non-income-expense entries from totals and balance", async () => {
+  test("excludes future openings and rejects impossible or reversed ranges", async () => {
+    const { handler } = await loadHandler();
+    const before = await handler(event({ from: "2025-01-01", to: "2025-12-31" }));
+    expect(JSON.parse(before.body).balance_cents).toBe("0");
+    expect((await handler(event({ from: "2026-02-29" }))).statusCode).toBe(400);
+    expect((await handler(event({ from: "2026-05-01" }))).statusCode).toBe(400);
+  });
+
+  test("limits totals to income and expense but includes transfers in the balance", async () => {
     const { handler, prisma } = await loadHandler();
 
     const res = await handler(event());
     const body = JSON.parse(res.body);
 
     expect(res.statusCode).toBe(200);
-    expect(prisma.entry.aggregate).toHaveBeenCalledTimes(4);
+    expect(prisma.entry.aggregate).toHaveBeenCalledTimes(3);
 
     const aggregateWheres = prisma.entry.aggregate.mock.calls.map(([args]) => args.where);
     for (const where of aggregateWheres) {
       expect(where.status.notIn).toEqual(inactiveStatuses);
-      expect(where.type.in).toEqual(activeLedgerTypes);
+      if (where.amount_cents) expect(where.type.in).toEqual(activeLedgerTypes);
     }
     expect(aggregateWheres[0].amount_cents).toEqual({ gt: 0n });
     expect(aggregateWheres[1].amount_cents).toEqual({ lt: 0n });
     expect(aggregateWheres[2].amount_cents).toBeUndefined();
-    expect(aggregateWheres[3].amount_cents).toBeUndefined();
-    expect(aggregateWheres[3].date).toEqual({ lte: new Date("2026-04-30T00:00:00.000Z") });
+    expect(aggregateWheres[2].type).toEqual({ not: "OPENING" });
+    expect(aggregateWheres[2].date).toEqual({ gte: new Date("2026-01-01T00:00:00Z"), lte: new Date("2026-04-30T00:00:00.000Z") });
 
     expect(body.totals).toEqual({
       income_cents: "5000",

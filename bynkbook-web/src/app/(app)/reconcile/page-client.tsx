@@ -5800,7 +5800,6 @@ const displayBankActiveList = useMemo(() => {
                                     }
                                     if (!canWriteReconcileEffective) return;
 
-                                    const bankId = String(t.id);
                                     const remaining = remainingAbsByBankTxnId.get(t.id) ?? 0n;
                                     if (remaining === 0n) return;
 

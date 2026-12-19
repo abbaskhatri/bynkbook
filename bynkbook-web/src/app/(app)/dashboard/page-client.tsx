@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { dashboardScopeKey, readyForInsights } from "@/lib/dashboardScope";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 // Auth handled by AppShell
@@ -355,7 +356,7 @@ export default function DashboardPageClient() {
       }),
     enabled: dashEnabled,
     staleTime: FINANCIAL_STALE_TIME,
-    placeholderData: keepScopedData({ 2: selectedBusinessId, 3: accountScopeId }),
+
   });
 
   const cashflowQ = useQuery({
@@ -369,7 +370,7 @@ export default function DashboardPageClient() {
       }),
     enabled: dashEnabled,
     staleTime: FINANCIAL_STALE_TIME,
-    placeholderData: keepScopedData({ 2: selectedBusinessId, 3: accountScopeId }),
+
   });
 
   const categoriesQ = useQuery({
@@ -377,7 +378,7 @@ export default function DashboardPageClient() {
     queryFn: () => getCategories(selectedBusinessId as string, { from: range.from, to: range.to, accountId: accountScopeId }),
     enabled: dashEnabled,
     staleTime: FINANCIAL_STALE_TIME,
-    placeholderData: keepScopedData({ 2: selectedBusinessId, 3: accountScopeId }),
+
   });
 
   const attentionSummaryQ = useQuery({
@@ -405,7 +406,7 @@ export default function DashboardPageClient() {
       }),
     enabled: dashEnabled,
     staleTime: 20_000,
-    placeholderData: keepScopedData({ 2: selectedBusinessId }),
+
   });
 
   // Scoped summary for the selected account (or all)
@@ -419,12 +420,15 @@ export default function DashboardPageClient() {
       }),
     enabled: dashEnabled && accountScopeId !== "all",
     staleTime: 20_000,
-    placeholderData: keepScopedData({ 2: selectedBusinessId, 4: accountScopeId }),
+
   });
 
   const accountsSummaryQ = accountScopeId === "all" ? accountsAllQ : scopedAccountsQ;
 
-  const [aiInsightsRequested, setAiInsightsRequested] = useState(false);
+  const insightScope = dashboardScopeKey(selectedBusinessId ?? "", accountScopeId, range);
+  const [requestedScope, setRequestedScope] = useState<string | null>(null);
+  const aiInsightsRequested = requestedScope === insightScope;
+  const aiReady = !!selectedBusinessId && readyForInsights([pnlQ, cashflowQ, categoriesQ, accountsSummaryQ]);
   // Collapsible AI panel: when collapsed, only a single CTA shows.
   // When expanded, the three sub-cards (Summary, Anomalies, Ask AI) appear.
   // Defaults to collapsed so the dashboard isn't visually dominated by AI cards.
@@ -433,8 +437,7 @@ export default function DashboardPageClient() {
     // ---------- Bundle F: AI narrative + anomalies (read-only) ----------
   const aiNarrativeQ = useQuery({
     queryKey: ["aiNarrative", selectedBusinessId, accountScopeId, range.from, range.to, range.mode],
-    enabled: aiInsightsRequested && !!selectedBusinessId && !!range?.from && !!range?.to,
-    placeholderData: keepScopedData({ 1: selectedBusinessId, 2: accountScopeId }),
+    enabled: false,
     staleTime: 30_000,
     gcTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -457,8 +460,7 @@ export default function DashboardPageClient() {
 
   const aiAnomaliesQ = useQuery({
     queryKey: ["aiAnomalies", selectedBusinessId, accountScopeId, range.from, range.to],
-    enabled: aiInsightsRequested && !!selectedBusinessId && !!range?.from && !!range?.to,
-    placeholderData: keepScopedData({ 1: selectedBusinessId, 2: accountScopeId }),
+    enabled: false,
     staleTime: 30_000,
     gcTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -472,26 +474,15 @@ export default function DashboardPageClient() {
     },
   });
 
-  // Delegates to lib/errors/ai. Dashboard's wording assumes the prod
-  // limit is a per-business daily cap (matches the API's actual quota model).
-  function dashboardAiMessage(err: any, fallback = "AI is unavailable right now.") {
-    return aiUserMessage(err, {
-      fallback,
-      quotaMessage: "AI daily limit reached for this business. Try again tomorrow.",
-    });
-  }
+
 
   const ai429 =
     String((aiNarrativeQ.error as any)?.message ?? "").includes("429") ||
     String((aiAnomaliesQ.error as any)?.message ?? "").includes("429");
 
   function requestAiInsights() {
-    if (!selectedBusinessId) return;
-
-    if (!aiInsightsRequested) {
-      setAiInsightsRequested(true);
-      return;
-    }
+    if (!aiReady || aiNarrativeQ.isFetching || aiAnomaliesQ.isFetching) return;
+    setRequestedScope(insightScope);
 
     void aiNarrativeQ.refetch();
     void aiAnomaliesQ.refetch();
@@ -627,47 +618,6 @@ export default function DashboardPageClient() {
     });
   }, [cashflowQ.data, cashBalanceCents, range.to]);
 
-  // ---------- Bundle F: Ask Your Business (aggregates-only chat) ----------
-  type ChatMsg = { role: "user" | "assistant"; text: string; ts: number };
-
-  const [chatQ, setChatQ] = useState("");
-  const [chatMsgs, setChatMsgs] = useState<ChatMsg[]>([]);
-  const [chatBusy, setChatBusy] = useState(false);
-  const [chatErr, setChatErr] = useState<string | null>(null);
-
-  // Persist Ask AI chat in sessionStorage so accidental refresh doesn't
-  // lose the conversation. Keyed by businessId + period scope; clears
-  // automatically when the user closes the tab.
-  const chatStorageKey = useMemo(() => {
-    if (!selectedBusinessId) return null;
-    return `bynkbook.askAi.chat.${selectedBusinessId}.${range.mode}.${range.from}.${range.to}`;
-  }, [selectedBusinessId, range.mode, range.from, range.to]);
-
-  // Hydrate from sessionStorage on key change (entering business / changing period).
-  useEffect(() => {
-    if (!chatStorageKey) return;
-    try {
-      const raw = window.sessionStorage.getItem(chatStorageKey);
-      if (!raw) {
-        setChatMsgs([]);
-        return;
-      }
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) setChatMsgs(parsed as ChatMsg[]);
-    } catch {
-      /* corrupt or unavailable storage; start empty */
-    }
-  }, [chatStorageKey]);
-
-  // Persist whenever messages change.
-  useEffect(() => {
-    if (!chatStorageKey) return;
-    try {
-      window.sessionStorage.setItem(chatStorageKey, JSON.stringify(chatMsgs));
-    } catch {
-      /* quota exceeded or unavailable; silently degrade */
-    }
-  }, [chatStorageKey, chatMsgs]);
 
   const chatAggregates = useMemo(() => {
     return {
@@ -686,32 +636,7 @@ export default function DashboardPageClient() {
     };
   }, [range, accountScopeId, selectedBusinessId, pnlQ.data, cashflowQ.data, categoriesQ.data, accountsSummaryQ.data]);
 
-  async function sendChat() {
-    if (!selectedBusinessId) return;
-    const q = chatQ.trim();
-    if (!q) return;
 
-    setChatErr(null);
-    setChatBusy(true);
-    setChatMsgs((m) => [...m, { role: "user", text: q, ts: Date.now() }]);
-    setChatQ("");
-
-    try {
-      const res: any = await aiChatAggregates({
-        businessId: selectedBusinessId,
-        question: q,
-        aggregates: chatAggregates,
-      });
-
-      if (!res?.ok) throw new Error(res?.error || "Chat failed");
-
-      setChatMsgs((m) => [...m, { role: "assistant", text: String(res.answer ?? ""), ts: Date.now() }]);
-    } catch (e: any) {
-      setChatErr(dashboardAiMessage(e, "AI is unavailable right now."));
-    } finally {
-      setChatBusy(false);
-    }
-  }
 
   const cashBarsData = useMemo(() => {
     return (cashMonthly ?? []).map((r: any) => {
@@ -1520,14 +1445,14 @@ export default function DashboardPageClient() {
                   if (!aiPanelExpanded) setAiPanelExpanded(true);
                   requestAiInsights();
                 }}
-                disabled={!selectedBusinessId || aiNarrativeQ.isFetching || aiAnomaliesQ.isFetching}
+                disabled={!aiReady || aiNarrativeQ.isFetching || aiAnomaliesQ.isFetching}
               >
                 {aiInsightsRequested ? "Refresh" : "Generate insights"}
               </Button>
             </CHeader>
             {!aiPanelExpanded ? (
               <CardContent className="px-3 py-2 text-[11px] text-muted-foreground">
-                Summary, anomaly detection, and Q&A â€” all read-only, opt-in to control AI cost.
+              Generate a summary and check for unusual activity in this account and date range.
               </CardContent>
             ) : null}
           </Card>
@@ -1547,7 +1472,7 @@ export default function DashboardPageClient() {
               variant="outline"
               className="h-7 px-2 text-xs"
               onClick={requestAiInsights}
-              disabled={!selectedBusinessId || aiNarrativeQ.isFetching || aiAnomaliesQ.isFetching}
+              disabled={!aiReady || aiNarrativeQ.isFetching || aiAnomaliesQ.isFetching}
             >
               {aiInsightsRequested ? "Refresh AI insights" : "Generate insights"}
             </Button>
@@ -1647,64 +1572,8 @@ export default function DashboardPageClient() {
         </CardContent>
       </Card>
 
-            {/* Ask AI (aggregates-only; read-only) */}
-      <Card className="rounded-lg border border-bb-border shadow-sm overflow-hidden bg-bb-surface-card flex flex-col !gap-0 !py-0">
-        <CHeader className="p-0 px-4 py-2 border-b border-bb-border flex flex-row items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-primary" />
-            <CardTitle className="text-sm">Ask AI</CardTitle>
-          </div>
-          {chatBusy ? <div className="text-[11px] text-muted-foreground">Thinkingâ€¦</div> : null}
-        </CHeader>
-
-        <CardContent className="space-y-2">
-          {chatErr ? (
-            <div className="rounded-md border border-bb-status-warning-border bg-bb-status-warning-bg px-3 py-2 text-sm text-bb-status-warning-fg">
-              {chatErr}
-            </div>
-          ) : null}
-
-          <div className="rounded-md border border-bb-border bg-bb-surface-card p-2 h-44 overflow-auto space-y-2">
-            {chatMsgs.length === 0 ? (
-              <div className="text-sm text-foreground/70">
-                Ask about cash flow, income and expenses, trends, or top categories. AI answers are read-only and based on the current dashboard range.
-              </div>
-            ) : (
-              chatMsgs.map((m, i) => (
-                <div key={i} className={m.role === "user" ? "text-sm text-foreground" : "text-sm text-foreground/80"}>
-                  <span className="text-[11px] font-semibold text-muted-foreground mr-2">
-                    {m.role === "user" ? "You" : "AI"}
-                  </span>
-                  <span className="whitespace-pre-wrap">{m.text}</span>
-                </div>
-              ))
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <input
-              value={chatQ}
-              onChange={(e) => setChatQ(e.target.value)}
-              placeholder="Ask AI: Why did net income change?"
-              className="h-9 flex-1 rounded-md border border-bb-input-border bg-bb-input-bg px-3 text-sm outline-none focus:ring-2 focus:ring-ring/30"
-              disabled={chatBusy}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void sendChat();
-                }
-              }}
-            />
-            <Button className="h-9 px-3" disabled={chatBusy || !chatQ.trim()} onClick={() => void sendChat()}>
-              Ask AI
-            </Button>
-          </div>
-
-          <div className="text-[11px] text-muted-foreground">
-            Uses dashboard aggregates only â€¢ No ledger dump â€¢ Includes links in answers when possible
-          </div>
-        </CardContent>
-      </Card>
+        {selectedBusinessId && <DashboardChat key={insightScope} selectedBusinessId={selectedBusinessId}
+          chatStorageKey={insightScope} chatAggregates={chatAggregates} ready={aiReady} />}
             </>
           ) : null}
 
@@ -1766,5 +1635,125 @@ export default function DashboardPageClient() {
         })()
       ) : null}
     </div>
+  );
+}
+
+  // Delegates to lib/errors/ai. Dashboard's wording assumes the prod
+  // limit is a per-business daily cap (matches the API's actual quota model).
+  function dashboardAiMessage(err: any, fallback = "AI is unavailable right now.") {
+    return aiUserMessage(err, {
+      fallback,
+      quotaMessage: "AI daily limit reached for this business. Try again tomorrow.",
+    });
+  }
+function DashboardChat({ selectedBusinessId, chatStorageKey, chatAggregates, ready }: {
+  selectedBusinessId: string; chatStorageKey: string; chatAggregates: Record<string, unknown>; ready: boolean;
+}) {
+  type ChatMsg = { role: "user" | "assistant"; text: string; ts: number };
+
+  const [chatQ, setChatQ] = useState("");
+  const [chatMsgs, setChatMsgs] = useState<ChatMsg[]>(() => {
+    try {
+      const stored = JSON.parse(window.sessionStorage.getItem(chatStorageKey) ?? "[]");
+      return Array.isArray(stored) ? stored : [];
+    } catch {
+      return [];
+    }
+  });
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatErr, setChatErr] = useState<string | null>(null);
+  // Persist whenever messages change.
+  useEffect(() => {
+    if (!chatStorageKey) return;
+    try {
+      window.sessionStorage.setItem(chatStorageKey, JSON.stringify(chatMsgs));
+    } catch {
+      /* quota exceeded or unavailable; silently degrade */
+    }
+  }, [chatStorageKey, chatMsgs]);
+  async function sendChat() {
+    if (!ready || chatBusy || !selectedBusinessId) return;
+    const q = chatQ.trim();
+    if (!q) return;
+
+    setChatErr(null);
+    setChatBusy(true);
+    setChatMsgs((m) => [...m, { role: "user", text: q, ts: Date.now() }]);
+    setChatQ("");
+
+    try {
+      const res: any = await aiChatAggregates({
+        businessId: selectedBusinessId,
+        question: q,
+        aggregates: chatAggregates,
+      });
+
+      if (!res?.ok) throw new Error(res?.error || "Chat failed");
+
+      setChatMsgs((m) => [...m, { role: "assistant", text: String(res.answer ?? ""), ts: Date.now() }]);
+    } catch (e: any) {
+      setChatErr(dashboardAiMessage(e, "AI is unavailable right now."));
+    } finally {
+      setChatBusy(false);
+    }
+  }
+  return (
+      <Card className="rounded-lg border border-bb-border shadow-sm overflow-hidden bg-bb-surface-card flex flex-col !gap-0 !py-0">
+        <CHeader className="p-0 px-4 py-2 border-b border-bb-border flex flex-row items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-primary" />
+            <CardTitle className="text-sm">Ask AI</CardTitle>
+          </div>
+          {chatBusy ? <div className="text-[11px] text-muted-foreground">Thinking...</div> : null}
+        </CHeader>
+
+        <CardContent className="space-y-2">
+          {chatErr ? (
+            <div className="rounded-md border border-bb-status-warning-border bg-bb-status-warning-bg px-3 py-2 text-sm text-bb-status-warning-fg">
+              {chatErr}
+            </div>
+          ) : null}
+
+          <div className="rounded-md border border-bb-border bg-bb-surface-card p-2 h-44 overflow-auto space-y-2">
+            {chatMsgs.length === 0 ? (
+              <div className="text-sm text-foreground/70">
+                Ask about cash flow, income and expenses, trends, or top categories. AI answers are read-only and based on the current dashboard range.
+              </div>
+            ) : (
+              chatMsgs.map((m, i) => (
+                <div key={i} className={m.role === "user" ? "text-sm text-foreground" : "text-sm text-foreground/80"}>
+                  <span className="text-[11px] font-semibold text-muted-foreground mr-2">
+                    {m.role === "user" ? "You" : "AI"}
+                  </span>
+                  <span className="whitespace-pre-wrap">{m.text}</span>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              value={chatQ}
+              onChange={(e) => setChatQ(e.target.value)}
+              placeholder="Ask AI: Why did net income change?"
+              className="h-9 flex-1 rounded-md border border-bb-input-border bg-bb-input-bg px-3 text-sm outline-none focus:ring-2 focus:ring-ring/30"
+              disabled={chatBusy}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void sendChat();
+                }
+              }}
+            />
+            <Button className="h-9 px-3" disabled={!ready || chatBusy || !chatQ.trim()} onClick={() => void sendChat()}>
+              Ask AI
+            </Button>
+          </div>
+
+          <div className="text-[11px] text-muted-foreground">
+            {ready ? "Answers use summary figures for the selected account and dates." : "Waiting for the current dashboard figures."}
+          </div>
+        </CardContent>
+      </Card>
   );
 }

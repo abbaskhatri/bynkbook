@@ -288,3 +288,26 @@ test("setup facts remain complete in an empty reporting period", async () => {
   expect(response.setup).toEqual({ categories_count: 12, has_entries: true });
   expect((prisma.entry as any).findFirst).toHaveBeenCalledWith({ where: { business_id: BUSINESS_ID, deleted_at: null, type: { not: "OPENING" } }, select: { id: true } });
 });
+
+describe("cash flow period boundaries", () => {
+  test.each([
+    ["2026-12-01", "2026-12-31", "account-1", "0"],
+    ["2026-04-10", "2026-04-16", "all", "0"],
+    ["2025-01-01", "2025-12-19", "all", "1"],
+  ])("uses %s through %s for headline totals", async (from, to, accountId, ytd) => {
+    const { handler, prisma } = await loadHandler();
+    const response = await handler(reportsEvent("/reports/cashflow/series", { from, to, accountId, ytd }));
+    expect(response.statusCode).toBe(200);
+    const body = JSON.parse(response.body);
+    expect(body).toMatchObject({ from, to, accountId, totals: {
+      cash_in_cents: "10000", cash_out_cents: "-2500", net_cents: "7500",
+    } });
+    expect(body.trend_from).toBe(from === "2026-04-10" ? "2025-05-01" : from.slice(0, 4) + "-01-01");
+    expect(prisma.entry.aggregate).toHaveBeenCalledTimes(2);
+    for (const [query] of prisma.entry.aggregate.mock.calls) {
+      expect(query.where.date).toEqual({ gte: new Date(from), lt: new Date(Date.parse(to) + 86400000) });
+      expect(query.where.account_id).toBe(accountId === "all" ? undefined : accountId);
+      expect(query.where.status.notIn).toContain("VOIDED");
+    }
+  });
+});

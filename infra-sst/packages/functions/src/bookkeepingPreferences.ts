@@ -34,13 +34,10 @@ function canWrite(role: string | null) {
   return role === "OWNER" || role === "ADMIN" || role === "BOOKKEEPER" || role === "ACCOUNTANT";
 }
 
-function clampInt(n: any, min: number, max: number) {
-  const x = Number(n);
-  if (!Number.isFinite(x)) return null;
-  const v = Math.trunc(x);
-  if (v < min) return min;
-  if (v > max) return max;
-  return v;
+function parseDays(n: any, min: number, max: number) {
+  if (typeof n !== "number" && (typeof n !== "string" || !/^\d+$/.test(n.trim()))) return null;
+  const value = Number(n);
+  return Number.isSafeInteger(value) && value >= min && value <= max ? value : null;
 }
 
 export async function handler(event: any) {
@@ -122,9 +119,9 @@ export async function handler(event: any) {
     const amountToleranceCents = BigInt(atStr);
     if (amountToleranceCents < 0n) return json(400, { ok: false, error: "amountToleranceCents must be >= 0" });
 
-    const daysTolerance = clampInt(body?.daysTolerance ?? body?.days_tolerance, 0, 3650);
-    const duplicateWindowDays = clampInt(body?.duplicateWindowDays ?? body?.duplicate_window_days, 0, 3650);
-    const staleThresholdDays = clampInt(body?.staleThresholdDays ?? body?.stale_threshold_days, 0, 3650);
+    const daysTolerance = parseDays(body?.daysTolerance ?? body?.days_tolerance, 0, 3650);
+    const duplicateWindowDays = parseDays(body?.duplicateWindowDays ?? body?.duplicate_window_days, 0, 3650);
+    const staleThresholdDays = parseDays(body?.staleThresholdDays ?? body?.stale_threshold_days, 0, 3650);
     const autoSuggest = body?.autoSuggest !== undefined ? !!body.autoSuggest : body?.auto_suggest !== undefined ? !!body.auto_suggest : null;
 
     if (daysTolerance == null) return json(400, { ok: false, error: "Invalid daysTolerance" });

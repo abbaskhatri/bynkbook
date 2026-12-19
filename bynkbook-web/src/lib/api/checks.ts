@@ -52,6 +52,8 @@ export type CheckPrintSetting = {
 export async function listChecks(businessId: string): Promise<{
   ok: true;
   checks: CheckPayment[];
+  has_more?: boolean;
+  can_write: boolean;
   settings: CheckPrintSetting[];
   template: { code: "SSLT104"; label: string; paper: "Letter"; check_position: "TOP" };
 }> {

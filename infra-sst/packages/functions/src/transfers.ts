@@ -53,7 +53,8 @@ function parseYmd(dateStr: any) {
   const s = String(dateStr ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
   // Keep consistent with existing Entry @db.Date usage in the codebase
-  return new Date(s + "T00:00:00.000Z");
+  const day = new Date(s + "T00:00:00.000Z");
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === s ? day : null;
 }
 
 function parseBigIntAbs(val: any) {
@@ -89,10 +90,34 @@ async function loadTransferLegs(prisma: any, businessId: string, transferId: str
 
   const legs = await prisma.entry.findMany({
     where: { business_id: businessId, transfer_id: transferId },
-    select: { id: true, account_id: true, amount_cents: true, date: true, deleted_at: true },
+    select: {
+      id: true, account_id: true, amount_cents: true, date: true, updated_at: true, deleted_at: true,
+      bankMatches: { where: { voided_at: null }, select: { id: true }, take: 1 },
+      matchGroupEntries: { where: { matchGroup: { status: "ACTIVE" } }, select: { id: true }, take: 1 },
+    },
   });
 
+  if (legs.some((leg: any) => leg.bankMatches?.length || leg.matchGroupEntries?.length)) {
+    return { ok: false as const, status: 409, error: "Unmatch the transfer on both accounts before changing it." };
+  }
+  if (legs.length !== 2 || transfer.from_account_id === transfer.to_account_id ||
+      !legs.some((leg: any) => leg.account_id === transfer.from_account_id && leg.amount_cents < 0n) ||
+      !legs.some((leg: any) => leg.account_id === transfer.to_account_id && leg.amount_cents > 0n) ||
+      BigInt(legs[0].amount_cents) + BigInt(legs[1].amount_cents) !== 0n) {
+    return { ok: false as const, status: 409, error: "Transfer requires two balanced entries in separate accounts." };
+  }
   return { ok: true as const, transfer, legs };
+}
+
+class TransferConflict extends Error {}
+
+// Apply the balance and match checks again at write time. A missing row must roll back both sides.
+function unchangedLeg(leg: any) {
+  return {
+    id: leg.id, account_id: leg.account_id, updated_at: leg.updated_at, date: leg.date, amount_cents: leg.amount_cents,
+    bankMatches: { none: { voided_at: null } },
+    matchGroupEntries: { none: { matchGroup: { status: "ACTIVE" } } },
+  };
 }
 
 export async function handler(event: any) {
@@ -252,7 +277,7 @@ export async function handler(event: any) {
       }
 
       const loaded = await loadTransferLegs(prisma, biz, tid);
-      if (!loaded.ok) return json(404, { ok: false, error: loaded.error });
+      if (!loaded.ok) return json(loaded.status ?? 404, { ok: false, error: loaded.error });
 
       const { transfer, legs } = loaded;
 
@@ -325,8 +350,8 @@ export async function handler(event: any) {
 
         // Reuse the two existing leg rows; set account_id + amount deterministically.
         // The source decreases and the destination increases.
-        await tx.entry.updateMany({
-          where: { id: fromLeg.id, business_id: biz, transfer_id: tid },
+        const debit = await tx.entry.updateMany({
+          where: { ...unchangedLeg(fromLeg), business_id: biz, transfer_id: tid, deleted_at: null },
           data: {
             account_id: fromAccountId,
             date: nextDate,
@@ -339,8 +364,8 @@ export async function handler(event: any) {
           },
         });
 
-        await tx.entry.updateMany({
-          where: { id: toLeg.id, business_id: biz, transfer_id: tid },
+        const credit = await tx.entry.updateMany({
+          where: { ...unchangedLeg(toLeg), business_id: biz, transfer_id: tid, deleted_at: null },
           data: {
             account_id: toAccountIdFinal,
             date: nextDate,
@@ -352,7 +377,8 @@ export async function handler(event: any) {
             updated_at: new Date(),
           },
         });
-      });
+      if (debit.count !== 1 || credit.count !== 1) throw new TransferConflict();
+      }, { isolationLevel: "Serializable" });
 
       await logActivity(prisma, {
         businessId: biz,
@@ -368,22 +394,24 @@ export async function handler(event: any) {
     // DELETE /.../transfers/{transferId} (soft delete both legs)
     if (method === "DELETE" && tid && path?.includes(`/transfers/${tid}`)) {
       const loaded = await loadTransferLegs(prisma, biz, tid);
-      if (!loaded.ok) return json(404, { ok: false, error: loaded.error });
+      if (!loaded.ok) return json(loaded.status ?? 404, { ok: false, error: loaded.error });
       const { transfer, legs } = loaded;
 
       const isInvolved = transfer.from_account_id === acct || transfer.to_account_id === acct;
       if (!isInvolved) return json(403, { ok: false, error: "Forbidden (account not part of this transfer)" });
 
-      const dateForCheck = legs?.[0]?.date;
-      const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: dateForCheck });
-      if (!cp.ok) return cp.response;
+      for (const leg of legs) {
+        const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: leg.date });
+        if (!cp.ok) return cp.response;
+      }
 
       await prisma.$transaction(async (tx: any) => {
-        await tx.entry.updateMany({
-          where: { business_id: biz, transfer_id: tid, deleted_at: null },
+        const changed = await tx.entry.updateMany({
+          where: { OR: legs.map(unchangedLeg), business_id: biz, transfer_id: tid, deleted_at: null },
           data: { deleted_at: new Date(), updated_at: new Date() },
         });
-      });
+      if (changed.count !== 2) throw new TransferConflict();
+      }, { isolationLevel: "Serializable" });
 
       await logActivity(prisma, {
         businessId: biz,
@@ -399,22 +427,24 @@ export async function handler(event: any) {
     // POST /.../transfers/{transferId}/restore
     if (method === "POST" && tid && path?.endsWith(`/transfers/${tid}/restore`)) {
       const loaded = await loadTransferLegs(prisma, biz, tid);
-      if (!loaded.ok) return json(404, { ok: false, error: loaded.error });
+      if (!loaded.ok) return json(loaded.status ?? 404, { ok: false, error: loaded.error });
       const { transfer, legs } = loaded;
 
       const isInvolved = transfer.from_account_id === acct || transfer.to_account_id === acct;
       if (!isInvolved) return json(403, { ok: false, error: "Forbidden (account not part of this transfer)" });
 
-      const dateForCheck = legs?.[0]?.date;
-      const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: dateForCheck });
-      if (!cp.ok) return cp.response;
+      for (const leg of legs) {
+        const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: leg.date });
+        if (!cp.ok) return cp.response;
+      }
 
       await prisma.$transaction(async (tx: any) => {
-        await tx.entry.updateMany({
-          where: { business_id: biz, transfer_id: tid, deleted_at: { not: null } },
+        const changed = await tx.entry.updateMany({
+          where: { OR: legs.map(unchangedLeg), business_id: biz, transfer_id: tid, deleted_at: { not: null } },
           data: { deleted_at: null, updated_at: new Date() },
         });
-      });
+      if (changed.count !== 2) throw new TransferConflict();
+      }, { isolationLevel: "Serializable" });
 
       await logActivity(prisma, {
         businessId: biz,
@@ -429,14 +459,10 @@ export async function handler(event: any) {
 
     return json(404, { ok: false, error: "Not Found", method, path });
   } catch (err: any) {
-    // Log full error so CloudWatch captures it
-    console.error("transfers error:", err?.message ?? err, err?.stack ?? "");
-
-    // Return safe detail to debug in dev (no secrets)
-    return json(500, {
-      ok: false,
-      error: "Internal Server Error",
-      detail: String(err?.message ?? err),
-    });
+    if (err instanceof TransferConflict || err?.code === "P2034") {
+      return json(409, { ok: false, error: "The transfer changed or was matched. Refresh both accounts before retrying." });
+    }
+    console.error("Transfer operation failed", err?.code ?? "unknown");
+    return json(500, { ok: false, error: "The transfer could not be processed." });
   }
 }
