@@ -278,7 +278,7 @@ export default function ReconcilePageClient() {
   }
 
   const possibleDuplicateEntryMessage =
-    "Possible existing ledger entry found. Review and match existing entry instead of creating a new one.";
+    "Review the suggested entries. If this transaction is separate, confirm below to create it.";
   const matchedOrPendingCreateEntryMessage =
     "This bank transaction already appears matched or pending. Refresh before trying again.";
 
@@ -2245,6 +2245,28 @@ export default function ReconcilePageClient() {
     return m;
   }, [bankTxSorted, activeGroupByBankTxnId, activeLegacyMatchedAbsByBankTxnId]);
 
+  function openBankEntryForm(transaction: any) {
+    const bankId = String(transaction.id);
+    const suggestion = bankMatchSuggestionById.get(bankId);
+    const candidates = (suggestion?.entryIds ?? [])
+      .map((id) => entryByIdFast.get(id))
+      .filter(Boolean);
+    setCreateEntryErr(null);
+    setCreateEntryDuplicateCandidates(candidates.map((entry) => ({ ...entry, suggestedOnly: true })));
+    setCreateEntryDuplicateConfirm("");
+    setCreateEntryPendingConsent(false);
+    setCreateEntryBankTxnId(bankId);
+    setCreateEntryAutoMatch(true);
+    const description = String(transaction.name ?? "").trim() || "—";
+    setCreateEntryMemo(`Bank txn: ${description} • ${bankId}`);
+    setCreateEntryMethod(inferMethodFromBankTransaction(transaction));
+    setCreateEntryCategoryId("");
+    setCreateEntryCategoryName("");
+    setCreateEntryCategoryTouched(false);
+    setCategoryQuery("");
+    setOpenCreateEntry(true);
+  }
+
   function getCreateEntryActionBlockReason(bankId: string) {
     const id = String(bankId ?? "").trim();
     if (!id) return matchedOrPendingCreateEntryMessage;
@@ -2258,7 +2280,7 @@ export default function ReconcilePageClient() {
     if (isBankTxnFullyMatched(bank) || (remainingAbsByBankTxnId.get(id) ?? 0n) === 0n) {
       return matchedOrPendingCreateEntryMessage;
     }
-    if (bankMatchSuggestionById.has(id) || entryBySourceBankTransactionId.has(id)) {
+    if (entryBySourceBankTransactionId.has(id)) {
       return "Review or match the existing ledger entry before creating another entry.";
     }
 
@@ -3751,8 +3773,8 @@ const displayBankActiveList = useMemo(() => {
                 : "Create ledger entry"
           }
           size="lg"
-          contentClassName="h-fit"
-          bodyClassName="!flex-none overflow-hidden sm:overflow-hidden"
+          contentClassName="sm:!max-h-[calc(100dvh-2rem)] [@media(max-height:480px)]:!overflow-y-auto [@media(max-height:480px)]:[&>div]:!flex-none"
+          bodyClassName="overscroll-contain"
           footer={openCreateEntry ? (
             <DialogFooter
               left={
@@ -3815,7 +3837,7 @@ const displayBankActiveList = useMemo(() => {
                             getCreateEntryActionBlockReason(String(createEntryBankTxnId))))
                       }
                     >
-                      Review / Match existing entry
+                      Review match
                     </BusyButton>
                   ) : null}
 
@@ -3914,7 +3936,8 @@ const displayBankActiveList = useMemo(() => {
                             method: createEntryMethod,
                             category_id: categoryIdFinal,
                             suggested_category_id: suggestedCategoryId || "",
-                            allowPossibleDuplicate: createEntryDuplicateCandidates.length > 0,
+                            allowPossibleDuplicate: createEntryDuplicateCandidates.length > 0 &&
+                              !createEntryDuplicateCandidates.some((candidate) => candidate.suggestedOnly),
                             pendingEntryConsent: isPendingCreateEntry && createEntryPendingConsent,
                           });
 
@@ -3999,8 +4022,8 @@ const displayBankActiveList = useMemo(() => {
             const createEntryBlockReason = bankId ? getCreateEntryActionBlockReason(bankId) : null;
 
             return (
-              <div className="flex max-h-[min(64vh,620px)] min-h-0 flex-col">
-                <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1">
+              <div className="min-w-0">
+                <div className="pr-1">
                   <div className="text-xs text-bb-text-muted">
                     {createEntryDuplicateCandidates.length
                       ? isPendingCreateEntry
@@ -4131,9 +4154,7 @@ const displayBankActiveList = useMemo(() => {
                           }
                         />
                         <label htmlFor="reconcile-create-entry-allow-duplicate" className="text-[11px] leading-4 text-bb-text">
-                          I&apos;m sure this is a separate transaction. Common case: recurring charges
-                          (bank fees, NTTA tolls, subscriptions) that look similar to a prior entry but
-                          are a new real-world event. Check this box, then click <b>Create separate entry</b>.
+                          I reviewed the entries above and confirm this is a separate transaction.
                         </label>
                       </div>
                     </div>
@@ -5758,23 +5779,7 @@ const displayBankActiveList = useMemo(() => {
                                     const remaining = remainingAbsByBankTxnId.get(t.id) ?? 0n;
                                     if (remaining === 0n) return;
 
-                                    setCreateEntryErr(null);
-                                    setCreateEntryDuplicateCandidates([]);
-                                    setCreateEntryDuplicateConfirm("");
-                                    setCreateEntryPendingConsent(false);
-                                    setCreateEntryBankTxnId(bankId);
-                                    setCreateEntryAutoMatch(true);
-
-                                    // Prefill overrides
-                                    const defaultDesc = (t?.name ?? "").toString().trim() || "—";
-                                    setCreateEntryMemo(`Bank txn: ${defaultDesc} • ${bankId}`);
-                                    setCreateEntryMethod(inferMethodFromBankTransaction(t));
-                                    setCreateEntryCategoryId("");
-                                    setCreateEntryCategoryName("");
-                                    setCreateEntryCategoryTouched(false);
-                                    setCategoryQuery("");
-
-                                    setOpenCreateEntry(true);
+                                    openBankEntryForm(t);
                                   }}
                                 >
                                   {createEntryBusyByBankId[String(t.id)] ? (
@@ -6195,10 +6200,28 @@ const displayBankActiveList = useMemo(() => {
         }}
         title="Match bank transaction"
         size="lg"
-        bodyClassName="overflow-hidden sm:overflow-hidden"
+        contentClassName="sm:!max-h-[calc(100dvh-2rem)] [@media(max-height:480px)]:!overflow-y-auto [@media(max-height:480px)]:[&>div]:!flex-none"
+        bodyClassName="overscroll-contain"
         footer={openMatch ? (
           <DialogFooter
-            left={null}
+            left={matchBankTxnId && canWriteReconcileEffective && !getCreateEntryActionBlockReason(matchBankTxnId) ? (
+              <BusyButton
+                variant="secondary"
+                size="md"
+                disabled={matchBusy}
+                onClick={() => {
+                  const bank = bankByIdFast.get(matchBankTxnId);
+                  if (!bank || bank.is_pending) return;
+                  setOpenMatch(false);
+                  setMatchBankTxnId(null);
+                  setMatchSelectedEntryIds(new Set());
+                  setMatchError(null);
+                  openBankEntryForm(bank);
+                }}
+              >
+                Create separate entry
+              </BusyButton>
+            ) : null}
             right={
               <>
                 <BusyButton
@@ -6343,7 +6366,7 @@ const displayBankActiveList = useMemo(() => {
         ) : null}
       >
         {openMatch ? (
-        <div className="flex h-[min(72vh,720px)] min-h-0 flex-col gap-2">
+        <div className="flex flex-col gap-2">
           <div className="shrink-0 space-y-2">
             <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-bb-text-muted">
               Pick matching ledger entries. The ready bar turns green when the selected amount equals the bank transaction.
@@ -6559,7 +6582,7 @@ const displayBankActiveList = useMemo(() => {
 
           </div>
 
-          <div className="min-h-0 flex-1 rounded-md border border-bb-border overflow-hidden">
+          <div className="h-[clamp(12rem,36dvh,26rem)] shrink-0 rounded-md border border-bb-border overflow-hidden">
             <div className="h-full overflow-y-auto overflow-x-auto">
                 <table className="w-full min-w-[520px] table-fixed border-collapse">
                   <colgroup>
@@ -6758,7 +6781,8 @@ const displayBankActiveList = useMemo(() => {
         }}
         title="Match entry"
         size="lg"
-        bodyClassName="overflow-hidden sm:overflow-hidden"
+        contentClassName="sm:!max-h-[calc(100dvh-2rem)] [@media(max-height:480px)]:!overflow-y-auto [@media(max-height:480px)]:[&>div]:!flex-none"
+        bodyClassName="overscroll-contain"
         footer={openEntryMatch ? (
           <DialogFooter
             left={null}
@@ -6901,7 +6925,7 @@ const displayBankActiveList = useMemo(() => {
         ) : null}
       >
         {openEntryMatch ? (
-        <div className="flex h-[min(72vh,720px)] min-h-0 flex-col gap-2">
+        <div className="flex flex-col gap-2">
           <div className="shrink-0 space-y-2">
             <div className="rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-bb-text-muted">
               Pick matching bank transactions. The ready bar turns green when selected transactions equal the ledger entry.
@@ -7128,7 +7152,7 @@ const displayBankActiveList = useMemo(() => {
 
           </div>
 
-          <div className="min-h-0 flex-1 rounded-md border border-bb-border overflow-hidden">
+          <div className="h-[clamp(12rem,36dvh,26rem)] shrink-0 rounded-md border border-bb-border overflow-hidden">
             <div className="h-full overflow-y-auto overflow-x-auto">
                 <table className="w-full min-w-[520px] table-fixed border-collapse">
                   <colgroup>
