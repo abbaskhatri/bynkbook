@@ -114,7 +114,7 @@ import { FilterBar } from "@/components/primitives/FilterBar";
 import { LazyAppDialog as AppDialog } from "@/components/primitives/LazyAppDialog";
 import { AppActionMenu } from "@/components/primitives/AppActionMenu";
 import { MovementInputs, useLedgerLayout } from "@/components/ledger/movement-cells";
-import { amountChange, columnFor, filterCents, layouts, pageMovements, signedDecimal } from "@/lib/ledger/columns";
+import { amountChange, columnFor, filterCents, layouts, pageMovements, signedDecimal, transferEdit } from "@/lib/ledger/columns";
 import { LedgerTableShell } from "@/components/ledger/ledger-table-shell";
 import { MobileRecordList } from "@/components/mobile/mobile-record-list";
 import { FinancialRecordRow } from "@/components/mobile/financial-record-row";
@@ -2617,6 +2617,9 @@ function AccountLedger() {
       return;
     }
     const row = rowModels.find((r) => r.id === entryId);
+    if (!row || row.isOpeningBalanceEntry || row.isClosedPeriod) {
+      return setErr("This entry is unavailable, an opening balance, or in a closed period.");
+    }
     if (row?.isDeleted) {
       setErr("Deleted entries cannot be edited. Restore it first.");
       setEditingId(null);
@@ -2651,21 +2654,26 @@ function AccountLedger() {
 
       const centsRaw = parseMoneyToCents(editDraft.amountStr);
       if (centsRaw === 0) return setErr("Amount is required");
+      const pair = transferEdit(selectedAccountId ?? "", current?.transfer_other_account_id,
+        current?.transfer_direction, centsRaw);
+      if (!pair) return setErr("Could not verify both transfer accounts. Refresh before editing.");
 
       updateTransfer({
         businessId: selectedBusinessId!,
-        scopeAccountId: selectedAccountId!,
+        scopeAccountId: pair.scope,
         transferId,
         updates: {
+          to_account_id: pair.destination,
           date: editDraft.date,
           payee: editDraft.payee.trim(),
           memo: memoWithRef(stripMemoRef(current?.memo), editDraft.ref) ?? (extractEntryRef(current) ? null : undefined),
-          amount_cents: centsRaw, // signed relative to this account
+          amount_cents: pair.cents,
           method: "TRANSFER",
           status: "EXPECTED",
         },
       })
         .then(() => {
+          void qc.invalidateQueries({ queryKey: ["entries", selectedBusinessId, current?.transfer_other_account_id] });
           scheduleEntriesRefresh(selectedBusinessId, selectedAccountId, "transferEdit");
           setEditingId(null);
           setEditDraft(null);
@@ -2710,6 +2718,7 @@ function AccountLedger() {
     categoryIdByNormName,
     editDraft,
     entriesWithOpening,
+    qc,
     rowModels,
     scheduleEntriesRefresh,
     selectedAccountId,
