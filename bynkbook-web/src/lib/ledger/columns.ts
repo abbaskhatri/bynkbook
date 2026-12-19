@@ -32,6 +32,16 @@ export function signedDecimal(cents: string) {
   return (value < 0n ? "-" : "") + String(abs / 100n) + "." + String(abs % 100n).padStart(2, "0");
 }
 
+// Always send an existing transfer from its original source. Direction
+// is relative to the URL account, including edits made on the receiving side.
+export function transferEdit(account: string, other: string | null | undefined,
+  direction: "IN" | "OUT" | null | undefined, signedCents: number) {
+  if (!account || !other || other === account || !direction) return null;
+  return direction === "IN"
+    ? { scope: other, destination: account, cents: -signedCents }
+    : { scope: account, destination: other, cents: signedCents };
+}
+
 export function amountChange(type: UiType, layout: Layout, column: number, text: string) {
   const raw = text.trim().replace(/^\+/, "").replace(/^\$/, "");
   if (layout !== "compact" && /^-/.test(raw)) return null;
