@@ -1,3 +1,4 @@
+import { isCalendarDay } from "./lib/dateOnly";
 import { canReadFeatures } from "./lib/authz";
 import { getPrisma } from "./lib/db";
 import { logActivity } from "./lib/activityLog";
@@ -1044,6 +1045,9 @@ export async function handler(event: any) {
 
     const dateFromStr = q.date_from ? String(q.date_from).trim() : "";
     const dateToStr = q.date_to ? String(q.date_to).trim() : "";
+    if ((dateFromStr && !isCalendarDay(dateFromStr)) || (dateToStr && !isCalendarDay(dateToStr))) {
+      return json(400, { ok: false, error: "Choose valid calendar dates for the ledger range." });
+    }
     if (dateFromStr && dateToStr && dateFromStr > dateToStr) {
       return json(400, { ok: false, error: "date_from must not be after date_to" });
     }
@@ -1464,7 +1468,7 @@ export async function handler(event: any) {
     const amountRaw = body?.amount_cents;
 
     if (!date) return json(400, { ok: false, error: "date is required (YYYY-MM-DD)" });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json(400, { ok: false, error: "date must be YYYY-MM-DD" });
+    if (!isCalendarDay(date)) return json(400, { ok: false, error: "Enter a valid calendar date (YYYY-MM-DD)" });
 
     // Stage 2A: closed period enforcement (409 CLOSED_PERIOD)
     const cp = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: date });

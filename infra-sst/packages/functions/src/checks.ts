@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { getPrisma } from "./lib/db";
 import { logActivity } from "./lib/activityLog";
-import { authorizeWrite } from "./lib/authz";
+import { authorizeWrite, ledgerAccess } from "./lib/authz";
 import { assertNotClosedPeriod } from "./lib/closedPeriods";
-import { serializeDateOnly } from "./lib/dateOnly";
+import { serializeDateOnly, parseDateOnlyToUtcDate } from "./lib/dateOnly";
 
 const TEMPLATE_CODE = "SSLT104";
 const WRITE_ROLES = new Set(["OWNER", "ADMIN", "BOOKKEEPER", "ACCOUNTANT"]);
@@ -55,7 +55,7 @@ export function incrementCheckNumber(value: string) {
   const normalized = normalizeCheckNumber(value);
   if (!normalized) return null;
   const next = (BigInt(normalized) + 1n).toString();
-  return next.padStart(normalized.length, "0");
+  return next.length <= 18 ? next.padStart(normalized.length, "0") : null;
 }
 
 export function normalizeAllocations(value: any, paymentAmount: bigint): { ok: true; rows: AllocationInput[] } | { ok: false; error: string } {
@@ -174,7 +174,20 @@ async function updateBillsAfterApplicationChange(tx: any, businessId: string, bi
   }
 }
 
+class CheckConflict extends Error {}
+
 export async function handler(event: any) {
+  try {
+    return await handleChecks(event);
+  } catch (err: any) {
+    if (err instanceof CheckConflict || ["P2034", "P2025"].includes(err?.code)) {
+      return json(409, { ok: false, error: "This check or a related record changed. Refresh and review before continuing." });
+    }
+    throw err;
+  }
+}
+
+async function handleChecks(event: any) {
   const method = String(event?.requestContext?.http?.method ?? "GET").toUpperCase();
   const path = String(event?.requestContext?.http?.path ?? "");
   const params = event?.pathParameters ?? {};
@@ -190,10 +203,12 @@ export async function handler(event: any) {
   if (!role) return json(403, { ok: false, error: "Forbidden" });
 
   if (method === "GET" && path === `/v1/businesses/${businessId}/checks`) {
+    const access = await ledgerAccess(prisma, businessId, role);
+    if (!access.view) return json(403, { ok: false, error: "Ledger access is required to view checks." });
     const rows = await prisma.checkPayment.findMany({
       where: { business_id: businessId },
       orderBy: [{ issued_date: "desc" }, { created_at: "desc" }],
-      take: 250,
+      take: 251,
       include: checkInclude,
     });
     const settings = await prisma.checkPrintSetting.findMany({
@@ -203,7 +218,9 @@ export async function handler(event: any) {
     return json(200, {
       ok: true,
       template: { code: TEMPLATE_CODE, label: "Deluxe SSLT104", paper: "Letter", check_position: "TOP" },
-      checks: rows.map(publicCheck),
+      checks: rows.slice(0, 250).map(publicCheck),
+      has_more: rows.length > 250,
+      can_write: access.write && WRITE_ROLES.has(role),
       settings: settings.map((setting: any) => ({
         account_id: setting.account_id,
         template_code: setting.template_code,
@@ -280,14 +297,17 @@ export async function handler(event: any) {
 
     const checkNumber = normalizeCheckNumber(input.check_number ?? setting.next_check_number);
     const issuedDate = String(input.issued_date ?? "").trim();
+    if (String(input.payee_name ?? "").trim().length > 200 || String(input.payee_address ?? "").trim().length > 500 ||
+        String(input.memo ?? "").trim().length > 500) return json(400, { ok: false, error: "Shorten the payee, address or memo before printing." });
     const payeeName = cleanText(input.payee_name, 200);
     const payeeAddress = cleanText(input.payee_address, 500) || null;
     const memo = cleanText(input.memo, 500) || null;
     const amountCents = toBigInt(input.amount_cents);
+    if (amountCents > 99_999_999_999n) return json(400, { ok: false, error: "Check amount exceeds the amount supported in words." });
     const vendorId = input.vendor_id ? String(input.vendor_id).trim() : null;
     const categoryId = input.category_id ? String(input.category_id).trim() : null;
     if (!checkNumber) return json(400, { ok: false, error: "Enter the number printed on the physical check" });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(issuedDate)) return json(400, { ok: false, error: "Choose a valid check date" });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(issuedDate) || !parseDateOnlyToUtcDate(issuedDate)) return json(400, { ok: false, error: "Choose a valid check date" });
     if (!payeeName) return json(400, { ok: false, error: "Payee is required" });
     if (amountCents <= 0n) return json(400, { ok: false, error: "Enter a check amount greater than zero" });
     if (vendorId && !isUuid(vendorId)) return json(400, { ok: false, error: "Invalid vendor" });
@@ -356,7 +376,7 @@ export async function handler(event: any) {
           }
         }
         return row;
-      });
+      }, { isolationLevel: "Serializable" });
       await logActivity(prisma, {
         businessId,
         actorUserId: userId,
@@ -380,7 +400,7 @@ export async function handler(event: any) {
 
     if (existing.status === "PRINTED") {
       const updated = await prisma.checkPayment.update({
-        where: { id: existing.id },
+        where: { id: existing.id, business_id: businessId, status: "PRINTED" },
         data: { print_count: { increment: 1 }, last_printed_at: new Date(), updated_at: new Date() },
         include: checkInclude,
       });
@@ -475,7 +495,7 @@ export async function handler(event: any) {
       await updateBillsAfterApplicationChange(tx, businessId, normalized.rows.map((row) => row.bill_id));
 
       await tx.checkPayment.update({
-        where: { id: current.id },
+        where: { id: current.id, business_id: businessId, status: "DRAFT" },
         data: {
           entry_id: entryId,
           category_id: categoryId,
@@ -496,7 +516,7 @@ export async function handler(event: any) {
         }
       }
       return { ok: true };
-    });
+    }, { isolationLevel: "Serializable" });
     if (!result.ok) return json(result.status ?? 409, { ok: false, error: result.error });
     const updated = await prisma.checkPayment.findFirst({ where: { id: checkId }, include: checkInclude });
     await logActivity(prisma, {
@@ -527,6 +547,9 @@ export async function handler(event: any) {
     }
 
     await prisma.$transaction(async (tx: any) => {
+      const current = await tx.checkPayment.findFirst({ where: { id: checkId, business_id: businessId }, include: checkInclude });
+      if (!current || current.status !== existing.status || current.entry_id !== existing.entry_id ||
+          current.entry?.bankMatches.length || current.entry?.matchGroupEntries.length) throw new CheckConflict();
       const activeApps = existing.entry_id
         ? await tx.billPaymentApplication.findMany({
             where: { business_id: businessId, entry_id: existing.entry_id, is_active: true },
@@ -547,7 +570,7 @@ export async function handler(event: any) {
         });
       }
       await tx.checkPayment.update({
-        where: { id: existing.id },
+        where: { id: existing.id, business_id: businessId, status: existing.status },
         data: { status: "VOIDED", voided_at: new Date(), voided_by_user_id: userId, void_reason: reason, updated_at: new Date() },
       });
       const next = incrementCheckNumber(existing.check_number);
@@ -558,7 +581,7 @@ export async function handler(event: any) {
           await tx.checkPrintSetting.update({ where: { id: setting.id }, data: { next_check_number: next, updated_at: new Date() } });
         }
       }
-    });
+    }, { isolationLevel: "Serializable" });
     const updated = await prisma.checkPayment.findFirst({ where: { id: checkId }, include: checkInclude });
     await logActivity(prisma, {
       businessId,

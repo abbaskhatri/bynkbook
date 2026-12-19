@@ -53,6 +53,7 @@ export async function getPnlSummary(businessId: string, r: ReportsMonthRange): P
 export type CashflowSeriesResponse = {
   ok: true;
   report: "cashflow_series";
+  trend_from?: string;
   from: string;
   to: string;
   accountId: string;

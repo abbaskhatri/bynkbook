@@ -102,9 +102,9 @@ export function buildSslt104Html(args: {
     .check { position: relative; height: 3.5in; font-size: 11pt; }
     .date { position: absolute; top: .55in; left: 6.43in; width: 1.25in; text-align: center; }
     .payee { position: absolute; top: 1.27in; left: .72in; width: 5.75in; white-space: nowrap; overflow: hidden; }
-    .amount { position: absolute; top: 1.24in; left: 6.85in; width: 1.22in; text-align: right; font-weight: 700; font-size: 10pt; }
+    .amount { white-space: nowrap; position: absolute; top: 1.24in; left: 6.85in; width: 1.22in; text-align: right; font-weight: 700; font-size: 10pt; }
     .words { position: absolute; top: 1.72in; left: .55in; width: 7.15in; font-size: 10.5pt; white-space: nowrap; overflow: hidden; }
-    .address { position: absolute; top: 2.02in; left: .86in; width: 4.8in; white-space: pre-line; font-size: 9pt; line-height: 1.2; }
+    .address { height: .8in; position: absolute; top: 2.02in; left: .86in; width: 4.8in; white-space: pre-line; font-size: 9pt; line-height: 1.2; }
     .memo { position: absolute; top: 2.88in; left: .72in; width: 3.2in; font-size: 9.5pt; white-space: nowrap; overflow: hidden; }
     .voucher { height: 3.5in; padding: .32in .48in .18in; overflow: hidden; font-size: 8.5pt; }
     .voucher.record { height: 4in; }
@@ -153,10 +153,27 @@ export function reserveSslt104PrintWindow() {
   return win;
 }
 
-export function openSslt104PrintWindow(args: Parameters<typeof buildSslt104Html>[0], reservedWindow?: Window | null) {
-  const win = reservedWindow ?? reserveSslt104PrintWindow();
+export function prepareSslt104Preview(win: Window, args: Parameters<typeof buildSslt104Html>[0]) {
+  if (win.closed) throw new Error("The check preview was closed.");
   win.document.open();
   win.document.write(buildSslt104Html(args));
   win.document.close();
-  window.setTimeout(() => { win.focus(); win.print(); }, 250);
+  const sheet = win.document.querySelector<HTMLElement>(".sheet")?.getBoundingClientRect();
+  const fields = Array.from(win.document.querySelectorAll<HTMLElement>(".check > div"));
+  const clipped = fields.find(field => {
+    const rect = field.getBoundingClientRect();
+    return field.scrollWidth > field.clientWidth || field.scrollHeight > field.clientHeight ||
+      !sheet || rect.right > sheet.right || rect.left < sheet.left || rect.top < sheet.top ||
+      rect.bottom > sheet.top + 3.5 * 96;
+  });
+  if (!sheet || !sheet.width || fields.length !== 6 || clipped || BigInt(args.check.amount_cents) > 99_999_999_999n) {
+    win.close();
+    throw new Error("Check preview stopped. The " + (clipped?.className ?? "check") + " does not fit. Review field lengths and print offsets.");
+  }
+}
+
+export function openSslt104PrintWindow(args: Parameters<typeof buildSslt104Html>[0], reservedWindow?: Window | null) {
+  const win = reservedWindow ?? reserveSslt104PrintWindow();
+  prepareSslt104Preview(win, args);
+  window.setTimeout(() => { if (!win.closed) { win.focus(); win.print(); } }, 250);
 }

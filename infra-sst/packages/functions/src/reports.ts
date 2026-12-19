@@ -1,3 +1,4 @@
+import { activeMovement } from "./lib/activeMovement";
 import { canReadFeatures } from "./lib/authz";
 import { getPrisma } from "./lib/db";
 
@@ -60,7 +61,8 @@ function normalizeAccountId(input: any) {
 function normalizeYmd(input: any) {
   const v = String(input ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
-  return v;
+  const day = toUtcStart(v);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === v ? v : null;
 }
 
 function clampActivityLimit(input: any) {
@@ -121,20 +123,16 @@ export async function handler(event: any) {
   if (!fromYmd) return json(400, { ok: false, error: "from is required (YYYY-MM-DD)" });
   if (!toYmd) return json(400, { ok: false, error: "to is required (YYYY-MM-DD)" });
 
+  if (fromYmd > toYmd) return json(400, { ok: false, error: "Start date must not follow end date" });
   const fromDate = toUtcStart(fromYmd);
   const toDateExclusive = nextUtcDay(toUtcStart(toYmd));
 
   // Reports are cash-basis from Entries and MUST include only INCOME + EXPENSE by default.
   const baseWhere: any = {
     business_id: biz,
-    deleted_at: null,
+    ...activeMovement,
     type: { in: ["INCOME", "EXPENSE"] },
     date: { gte: fromDate, lt: toDateExclusive },
-    NOT: [
-      { payee: { equals: "Opening Balance", mode: "insensitive" } },
-      { payee: { equals: "Opening Balance (estimated)", mode: "insensitive" } },
-      { payee: { startsWith: "Opening balance", mode: "insensitive" } },
-    ],
     ...(accountId === "all" ? {} : { account_id: accountId }),
   };
 
@@ -451,14 +449,9 @@ export async function handler(event: any) {
 
       const ytdWhere: any = {
         business_id: biz,
-        deleted_at: null,
+        ...activeMovement,
         type: { in: ["INCOME", "EXPENSE"] },
         date: { gte: ytdFromDate, lt: ytdToExclusive },
-        NOT: [
-          { payee: { equals: "Opening Balance", mode: "insensitive" } },
-          { payee: { equals: "Opening Balance (estimated)", mode: "insensitive" } },
-          { payee: { startsWith: "Opening balance", mode: "insensitive" } },
-        ],
         ...(accountId === "all" ? {} : { account_id: accountId }),
       };
 
@@ -497,6 +490,7 @@ export async function handler(event: any) {
           FROM entry e
           WHERE e.business_id = ${biz}::uuid
             AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
             AND e.type IN ('INCOME','EXPENSE')
             AND e.date >= ${ytdFromDate}::date
             AND e.date < ${ytdToExclusive}::date
@@ -518,6 +512,7 @@ export async function handler(event: any) {
           FROM entry e
           WHERE e.business_id = ${biz}::uuid
             AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
             AND e.type IN ('INCOME','EXPENSE')
             AND e.date >= ${ytdFromDate}::date
             AND e.date < ${ytdToExclusive}::date
@@ -561,6 +556,7 @@ export async function handler(event: any) {
             FROM entry e
             WHERE e.business_id = ${biz}::uuid
               AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
               AND e.type IN ('INCOME','EXPENSE')
               AND e.date >= ${fromDate}::date
               AND e.date < ${toDateExclusive}::date
@@ -582,6 +578,7 @@ export async function handler(event: any) {
             FROM entry e
             WHERE e.business_id = ${biz}::uuid
               AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
               AND e.type IN ('INCOME','EXPENSE')
               AND e.date >= ${fromDate}::date
               AND e.date < ${toDateExclusive}::date
@@ -661,35 +658,16 @@ export async function handler(event: any) {
     const seriesFromDate = toUtcStart(seriesFromYmd);
     const seriesToExclusive = toDateExclusive;
 
-    const whereSeries: any = {
-      business_id: biz,
-      deleted_at: null,
-      type: { in: ["INCOME", "EXPENSE"] },
-      date: { gte: seriesFromDate, lt: seriesToExclusive },
-      NOT: [
-        { payee: { equals: "Opening Balance", mode: "insensitive" } },
-        { payee: { equals: "Opening Balance (estimated)", mode: "insensitive" } },
-        { payee: { startsWith: "Opening balance", mode: "insensitive" } },
-      ],
-      ...(accountId === "all" ? {} : { account_id: accountId }),
-    };
-
-    const totalsIn = await prisma.entry.aggregate({
-      where: { ...whereSeries, type: "INCOME" },
-      _sum: { amount_cents: true },
-    });
-    const totalsOut = await prisma.entry.aggregate({
-      where: { ...whereSeries, type: "EXPENSE" },
-      _sum: { amount_cents: true },
-    });
-    const totalsAll = await prisma.entry.aggregate({
-      where: whereSeries,
-      _sum: { amount_cents: true },
-    });
-
-    const cashIn = (totalsIn?._sum?.amount_cents ?? 0n) as bigint;
-    const cashOut = (totalsOut?._sum?.amount_cents ?? 0n) as bigint; // negative by Phase 3 rule
-    const net = (totalsAll?._sum?.amount_cents ?? 0n) as bigint;
+    // Headline and prior-period comparison use the requested dates. Only chart buckets use the longer window.
+    const [totalsIn, totalsOut] = await Promise.all(
+      ["INCOME", "EXPENSE"].map(type => prisma.entry.aggregate({
+        where: { ...baseWhere, type },
+        _sum: { amount_cents: true },
+      }))
+    );
+    const cashIn = totalsIn._sum.amount_cents ?? 0n;
+    const cashOut = totalsOut._sum.amount_cents ?? 0n;
+    const net = cashIn + cashOut;
 
     let rows: Array<{ month: Date; cash_in_cents: bigint; cash_out_cents: bigint; net_cents: bigint }> = [];
 
@@ -703,6 +681,7 @@ export async function handler(event: any) {
         FROM entry e
         WHERE e.business_id = ${biz}::uuid
           AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
           AND e.type IN ('INCOME','EXPENSE')
           AND e.date >= ${seriesFromDate}::date
           AND e.date < ${seriesToExclusive}::date
@@ -724,6 +703,7 @@ export async function handler(event: any) {
         FROM entry e
         WHERE e.business_id = ${biz}::uuid
           AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
           AND e.type IN ('INCOME','EXPENSE')
           AND e.date >= ${seriesFromDate}::date
           AND e.date < ${seriesToExclusive}::date
@@ -741,7 +721,8 @@ export async function handler(event: any) {
     return json(200, {
       ok: true,
       report: "cashflow_series",
-      from: seriesFromYmd,
+      from: fromYmd,
+      trend_from: seriesFromYmd,
       to: toYmd,
       accountId,
       totals: {
@@ -814,6 +795,7 @@ export async function handler(event: any) {
         JOIN account a ON a.id = e.account_id
         WHERE e.business_id = ${biz}::uuid
           AND e.deleted_at IS NULL
+            AND e.status NOT IN ('DELETED', 'SOFT_DELETED', 'VOIDED', 'REMOVED')
           AND e.date <= ${asOfDate}::date
           AND e.account_id = ANY(${ids}::uuid[])
           AND (a.opening_balance_date IS NULL OR e.date >= a.opening_balance_date::date)

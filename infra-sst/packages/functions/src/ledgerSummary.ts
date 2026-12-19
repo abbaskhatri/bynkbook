@@ -1,3 +1,4 @@
+import { activeMovement } from "./lib/activeMovement";
 import { getPrisma } from "./lib/db";
 
 function json(statusCode: number, body: any) {
@@ -46,7 +47,8 @@ export async function handler(event: any) {
 
   const fromDate = new Date(from + "T00:00:00Z");
   const toDate = new Date(to + "T00:00:00Z");
-  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) {
+  if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime()) || fromDate > toDate ||
+      fromDate.toISOString().slice(0, 10) !== from || toDate.toISOString().slice(0, 10) !== to) {
     return json(400, { ok: false, error: "Invalid from/to date. Use YYYY-MM-DD." });
   }
 
@@ -64,8 +66,7 @@ export async function handler(event: any) {
   const whereRangeBase: any = {
     business_id: biz,
     account_id: acct,
-    deleted_at: null,
-    status: { notIn: ["DELETED", "SOFT_DELETED", "VOIDED", "REMOVED"] },
+    ...activeMovement,
     type: { in: ["INCOME", "EXPENSE"] },
     date: { gte: fromDate, lte: toDate },
   };
@@ -80,19 +81,14 @@ export async function handler(event: any) {
     _sum: { amount_cents: true },
   });
 
-  const netAgg = await prisma.entry.aggregate({
-    where: whereRangeBase,
-    _sum: { amount_cents: true },
-  });
-
+  const openingDate = account.opening_balance_date;
   const sumToAgg = await prisma.entry.aggregate({
     where: {
       business_id: biz,
       account_id: acct,
-      deleted_at: null,
-      status: { notIn: ["DELETED", "SOFT_DELETED", "VOIDED", "REMOVED"] },
-      type: { in: ["INCOME", "EXPENSE"] },
-      date: { lte: toDate },
+      ...activeMovement,
+      type: { not: "OPENING" },
+      date: { ...(openingDate ? { gte: openingDate } : {}), lte: toDate },
     },
     _sum: { amount_cents: true },
   });
@@ -100,10 +96,10 @@ export async function handler(event: any) {
   const income = (incomeAgg._sum.amount_cents ?? BigInt(0));
   const expenseNeg = (expenseAgg._sum.amount_cents ?? BigInt(0)); // negative
   const expense = expenseNeg < BigInt(0) ? -expenseNeg : BigInt(0);
-  const net = (netAgg._sum.amount_cents ?? BigInt(0));
+  const net = income + expenseNeg;
 
   const sumTo = (sumToAgg._sum.amount_cents ?? BigInt(0));
-  const opening = account.opening_balance_cents ?? BigInt(0);
+  const opening = openingDate && openingDate <= toDate ? account.opening_balance_cents ?? 0n : 0n;
   const balance = opening + sumTo;
 
   return json(200, {
@@ -113,7 +109,7 @@ export async function handler(event: any) {
     range: { from, to },
     opening_balance: {
       opening_balance_cents: opening.toString(),
-      opening_balance_date: account.opening_balance_date.toISOString(),
+      opening_balance_date: openingDate?.toISOString() ?? null,
     },
     totals: {
       income_cents: income.toString(),

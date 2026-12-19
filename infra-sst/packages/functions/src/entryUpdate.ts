@@ -1,3 +1,4 @@
+import { isCalendarDay } from "./lib/dateOnly";
   import { getPrisma } from "./lib/db";
   import { assertNotClosedPeriod } from "./lib/closedPeriods";
   import { writeCategoryMemoryFeedback } from "./lib/categoryMemoryWriteback";
@@ -75,7 +76,7 @@
 
   function parseDateYmd(dateStr: string) {
     const s = (dateStr || "").trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  if (!isCalendarDay(s)) return null;
     return new Date(s + "T00:00:00.000Z");
   }
 
@@ -164,7 +165,7 @@
         // If a new date is being provided, also block if the target date is closed
         if (body.date !== undefined) {
           const ymd = String(body.date ?? "").trim();
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return json(400, { ok: false, error: "date must be YYYY-MM-DD" });
+      if (!isCalendarDay(ymd)) return json(400, { ok: false, error: "Enter a valid calendar date (YYYY-MM-DD)" });
           const cpNew = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: ymd });
           if (!cpNew.ok) return cpNew.response;
         }

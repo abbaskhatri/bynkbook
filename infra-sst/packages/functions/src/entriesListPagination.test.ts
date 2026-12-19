@@ -175,6 +175,12 @@ afterEach(() => {
 });
 
 describe("entries list pagination and canonical balances", () => {
+  test("rejects a calendar rollover instead of displaying the wrong day", async () => {
+    const { handler } = await loadHandler([]);
+    const res = await handler(event({ date_from: "2026-02-29", date_to: "2026-03-31" }));
+    expect(res.statusCode).toBe(400);
+  });
+
   test("returns hasMore, nextCursor, totalCount, and older entries on the next page", async () => {
     const { handler } = await loadHandler([
       entry({ id: "11111111-1111-4111-8111-111111111111", date: "2026-01-01", created_at: "2026-01-01T10:00:00.000Z", amount_cents: "1000" }),

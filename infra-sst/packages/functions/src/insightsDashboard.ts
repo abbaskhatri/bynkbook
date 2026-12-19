@@ -1,3 +1,6 @@
+import { activeMovement } from "./lib/activeMovement";
+import { canReadFeatures } from "./lib/authz";
+import { isCalendarDay } from "./lib/dateOnly";
 import { getPrisma } from "./lib/db";
 
 function getClaims(event: any) {
@@ -23,7 +26,7 @@ async function requireMembership(prisma: any, businessId: string, userId: string
 
 function parseDate(s: any): Date | null {
   const t = String(s ?? "").trim();
-  if (!t) return null;
+  if (!isCalendarDay(t)) return null;
   const d = new Date(`${t}T00:00:00Z`);
   return Number.isNaN(d.getTime()) ? null : d;
 }
@@ -37,9 +40,6 @@ function nextDayUtc(d: Date) {
   return new Date(new Date(`${ymd(d)}T00:00:00Z`).getTime() + 24 * 60 * 60 * 1000);
 }
 
-function monthKey(d: Date) {
-  return ymd(d).slice(0, 7);
-}
 
 function pctChange(prev: number, curr: number) {
   if (!Number.isFinite(prev) || !Number.isFinite(curr)) return null;
@@ -63,50 +63,30 @@ export async function handler(event: any) {
   const toIn = parseDate(qs?.to);
   const fromIn = parseDate(qs?.from);
 
-  const to = toIn ?? new Date();
-  const from = fromIn ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  if ((qs.to != null && !toIn) || (qs.from != null && !fromIn)) {
+    return json(400, { ok: false, error: "Choose valid calendar dates." });
+  }
+  const dayMs = 86_400_000;
+  const to = toIn ?? new Date(ymd(new Date()) + "T00:00:00Z");
+  const from = fromIn ?? new Date(to.getTime() - 29 * dayMs);
+  if (from > to) return json(400, { ok: false, error: "Start date must not follow end date." });
 
   const prisma = await getPrisma();
-
   const role = await requireMembership(prisma, businessId, sub);
-  if (!role) return json(403, { ok: false, error: "Forbidden" });
+  if (!role || !await canReadFeatures(prisma, businessId, role, ["dashboard", "ledger"])) {
+    return json(403, { ok: false, error: "Forbidden" });
+  }
 
-  // MoM baseline: compare this range vs prior equal-length range.
-  // Use actual provided range length (no artificial cap — let caller decide the window).
-  const rawDays = Math.round((to.getTime() - from.getTime()) / (24 * 60 * 60 * 1000));
-  const days = rawDays > 0 ? rawDays : 30;
-  const prevTo = new Date(from.getTime() - 1 * 24 * 60 * 60 * 1000);
-  const prevFrom = new Date(prevTo.getTime() - days * 24 * 60 * 60 * 1000);
+  const days = (to.getTime() - from.getTime()) / dayMs + 1;
+  const prevTo = new Date(from.getTime() - dayMs);
+  const prevFrom = new Date(from.getTime() - days * dayMs);
+  const comparison = `${ymd(from)} to ${ymd(to)} compared with ${ymd(prevFrom)} to ${ymd(prevTo)}`;
 
-  // Use entry sums (bounded + indexed by business/date) for INCOME/EXPENSE only
-  const sumRange = async (a: Date, b: Date) => {
-    const rows = await prisma.entry.aggregate({
-      where: {
-        business_id: businessId,
-        deleted_at: null,
-        type: { in: ["INCOME", "EXPENSE"] },
-        date: {
-          gte: new Date(`${ymd(a)}T00:00:00Z`),
-          lt: nextDayUtc(b),
-        },
-      },
-      _sum: { amount_cents: true },
-    });
-
-    const total = rows?._sum?.amount_cents;
-    const n = typeof total === "bigint" ? Number(total) : Number(total ?? 0);
-    return Number.isFinite(n) ? n : 0;
-  };
-
-  const currTotal = await sumRange(from, to);
-  const prevTotal = await sumRange(prevFrom, prevTo);
-
-  // For expenses/income, we’ll separate by sign:
   const sumByType = async (a: Date, b: Date, type: "INCOME" | "EXPENSE") => {
     const rows = await prisma.entry.aggregate({
       where: {
         business_id: businessId,
-        deleted_at: null,
+        ...activeMovement,
         type,
         date: {
           gte: new Date(`${ymd(a)}T00:00:00Z`),
@@ -121,18 +101,17 @@ export async function handler(event: any) {
     return Number.isFinite(n) ? n : 0;
   };
 
-  const currIncome = await sumByType(from, to, "INCOME");
-  const prevIncome = await sumByType(prevFrom, prevTo, "INCOME");
-
-  const currExpense = await sumByType(from, to, "EXPENSE");
-  const prevExpense = await sumByType(prevFrom, prevTo, "EXPENSE");
+  const [currIncome, prevIncome, currExpense, prevExpense] = await Promise.all([
+    sumByType(from, to, "INCOME"), sumByType(prevFrom, prevTo, "INCOME"),
+    sumByType(from, to, "EXPENSE"), sumByType(prevFrom, prevTo, "EXPENSE"),
+  ]);
 
   // Top payee shift (bounded)
   const topPayees = await prisma.entry.groupBy({
     by: ["payee"],
     where: {
       business_id: businessId,
-      deleted_at: null,
+      ...activeMovement,
       type: "EXPENSE",
       date: {
         gte: new Date(`${ymd(from)}T00:00:00Z`),
@@ -147,7 +126,7 @@ export async function handler(event: any) {
 
   const insights: any[] = [];
 
-  const expPct = pctChange(prevExpense, currExpense);
+  const expPct = pctChange(-prevExpense, -currExpense);
   if (expPct !== null) {
     const pct = Math.round(expPct * 100);
     insights.push({
@@ -157,7 +136,7 @@ export async function handler(event: any) {
       value: pct,
       unit: "PCT",
       severity: Math.abs(pct) >= 20 ? "HIGH" : Math.abs(pct) >= 10 ? "MED" : "LOW",
-      reason: `Compared ${monthKey(prevFrom)} vs ${monthKey(from)} (same ${days}d window)`,
+      reason: comparison,
       drilldown: { href: `/reports?tab=pnl&from=${encodeURIComponent(ymd(from))}&to=${encodeURIComponent(ymd(to))}` },
     });
   }
@@ -172,7 +151,7 @@ export async function handler(event: any) {
       value: pct,
       unit: "PCT",
       severity: Math.abs(pct) >= 20 ? "HIGH" : Math.abs(pct) >= 10 ? "MED" : "LOW",
-      reason: `Compared ${monthKey(prevFrom)} vs ${monthKey(from)} (same ${days}d window)`,
+      reason: comparison,
       drilldown: { href: `/reports?tab=pnl&from=${encodeURIComponent(ymd(from))}&to=${encodeURIComponent(ymd(to))}` },
     });
   }

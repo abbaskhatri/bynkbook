@@ -3,7 +3,7 @@
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { usePathname, useSearchParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentUser } from "aws-amplify/auth";
 import {
   Bell,
@@ -869,7 +869,7 @@ export default function AppShellInner({ children }: { children: React.ReactNode 
     return <AuthRedirectScreen />;
   }
 
-  if (isMobileRoute) return <>{children}</>;
+  if (isMobileRoute) return <Fragment key={bizIdFromUrl ?? businessId}>{children}</Fragment>;
 
   return (
     <div className="min-h-screen flex bg-background bb-app-canvas">
@@ -1168,7 +1168,7 @@ export default function AppShellInner({ children }: { children: React.ReactNode 
         {/* Desktop Ledger owns its table scroll. Mobile pages scroll normally,
             with extra bottom padding reserved for the fixed tab bar. */}
         <main className={(noPageScroll ? "p-3 pb-[5.25rem] overflow-y-auto md:p-4 md:pb-4 md:overflow-hidden flex-1 min-h-0" : "p-3 pb-[5.25rem] md:p-5 md:pb-5 overflow-y-auto flex-1 min-h-0")}>
-          {children}
+          <Fragment key={bizIdFromUrl ?? businessId}>{children}</Fragment>
           {sp.get("focusEntryId") || sp.get("focusBankTxnId") ? <SearchRecordDialog /> : null}
         </main>
       </div>

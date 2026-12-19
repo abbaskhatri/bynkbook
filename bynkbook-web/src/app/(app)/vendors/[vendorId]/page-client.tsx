@@ -37,7 +37,11 @@ import { apiFetch } from "@/lib/api/client";
 
 import { UploadPanel } from "@/components/uploads/UploadPanel";
 
-import { formatUsd, parseMoneyToCents, toBigIntSafe } from "@/lib/money";
+import { formatUsd, parsePlanningAmount, toBigIntSafe } from "@/lib/money";
+
+function parseMoneyToCents(input: string) {
+  return parsePlanningAmount(input) ?? 0;
+}
 
 const formatUsdFromCents = (cents: bigint) => formatUsd(cents);
 
@@ -1524,13 +1528,11 @@ export default function VendorDetailPageClient() {
                   setErr(null);
                   setErrIsClosed(false);
 
-                  const amtNum = Number(String(billAmount).trim());
-                  if (!Number.isFinite(amtNum) || amtNum <= 0) {
-                    setErr("Enter a valid amount.");
-                    return;
-                  }
-                  // Parse via lib/money to avoid float precision issues at penny boundaries
-                  const amount_cents = parseMoneyToCents(String(billAmount).trim());
+                    const amount_cents = parseMoneyToCents(billAmount);
+                    if (!amount_cents) {
+                      setErr("Enter a positive amount with up to two decimal places.");
+                      return;
+                    }
 
                   // EDIT: optimistic patch the single bill row immediately (safe) + row-snapshot rollback on error
                   const editingId = billEditId ? String(billEditId) : null;
@@ -1720,8 +1722,11 @@ export default function VendorDetailPageClient() {
                       const raw = (applyAmounts[key] || "").trim();
                       if (!raw) continue;
 
-                      const cents = BigInt(parseMoneyToCents(raw));
-                      if (cents <= 0n) continue;
+                    const cents = BigInt(parseMoneyToCents(raw));
+                    if (cents <= 0n) {
+                      setErr("Enter positive bill allocations with up to two decimal places or leave them blank.");
+                      return;
+                    }
 
                       const out = centsFromAny(b.outstanding_cents);
                       if (cents > out) {
@@ -2136,8 +2141,11 @@ export default function VendorDetailPageClient() {
                       const raw = (applyAmounts[key] || "").trim();
                       if (!raw) continue;
 
-                      const cents = parseMoneyToCents(raw);
-                      if (cents <= 0) continue;
+                    const cents = parseMoneyToCents(raw);
+                    if (cents <= 0) {
+                      setErr("Review the allocation amounts before applying the payment.");
+                      return;
+                    }
 
                       apps.push({ bill_id: key, applied_amount_cents: cents });
                     }

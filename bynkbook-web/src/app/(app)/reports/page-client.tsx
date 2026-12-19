@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { yearToDateEnd } from "@/lib/reportDates";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -135,7 +136,7 @@ function priorRangeForCurrent(rangeMode: RangeMode, from: string, to: string, ym
     const prevY = String(y - 1);
     const base = yearRangeFromY(prevY);
     if (ytd) {
-      return { from: base.from, to: todayYmd(), ytd: true };
+      return { from: base.from, to: yearToDateEnd(prevY, todayYmd()), ytd: true };
     }
     return { ...base, ytd: false };
   }
@@ -153,7 +154,7 @@ function pctChange(curr: bigint, prev: bigint) {
   if (prev === 0n) return null;
   const delta = curr - prev;
   // scaled by 10000 for 2dp; deterministic integer math
-  const pct = Number((delta * 10000n) / prev) / 100;
+  const pct = Number((delta * 10000n) / (prev < 0n ? -prev : prev)) / 100;
   return pct;
 }
 
@@ -255,6 +256,7 @@ function ReportFootnote({ lines }: { lines: string[] }) {
 }
 
 type ReportScope = {
+  rangeMode: RangeMode;
   businessId: string;
   businessName: string;
   accountId: string;
@@ -298,7 +300,6 @@ function pnlHasLedgerActivity(pnl: any) {
     period.income_cents,
     period.expense_cents,
     period.net_cents,
-    ...(pnl.monthly ?? []).flatMap((row: any) => [row.income_cents, row.expense_cents, row.net_cents]),
   ]);
 }
 
@@ -309,7 +310,7 @@ function cashflowHasLedgerActivity(cashflow: any) {
     totals.cash_in_cents,
     totals.cash_out_cents,
     totals.net_cents,
-    ...(cashflow.monthly ?? []).flatMap((row: any) => [row.cash_in_cents, row.cash_out_cents, row.net_cents]),
+
   ]);
 }
 
@@ -507,7 +508,7 @@ function buildReportCallouts({
     callouts.push({
       key: "ap-exposure",
       tone: "warning",
-      label: "AP exposure exists",
+      label: "Unpaid bills across this business",
       value: formatUsdAccountingFromCents(String(apTotal)).text,
     });
   }
@@ -584,7 +585,7 @@ export default function ReportsPageClient() {
     if (rangeMode === "yearly") {
       const base = yearRangeFromY(year || yearNowY());
       // YTD on yearly means: Jan 1 → today (or selected 'to' if you later add it)
-      if (ytd) return { from: base.from, to: todayYmd() };
+      if (ytd) return { from: base.from, to: yearToDateEnd(base.from.slice(0, 4), todayYmd()) };
       return base;
     }
 
@@ -604,6 +605,7 @@ export default function ReportsPageClient() {
     if (!businessId || !from || !to) return null;
     return {
       businessId,
+      rangeMode,
       businessName: activeBusinessName ?? "Business",
       accountId,
       accountLabel: selectedAccountLabel,
@@ -611,10 +613,10 @@ export default function ReportsPageClient() {
       to,
       ytd,
     };
-  }, [accountId, activeBusinessName, businessId, from, selectedAccountLabel, to, ytd]);
+  }, [rangeMode, accountId, activeBusinessName, businessId, from, selectedAccountLabel, to, ytd]);
 
   const defaultReportScopeReady = Boolean(
-    selectedScope &&
+    selectedScope && from <= to &&
     !businessesQ.isLoading &&
     (selectedAccountId === "all" || !accountsQ.isLoading)
   );
@@ -627,7 +629,7 @@ export default function ReportsPageClient() {
 
   // Phase 1 Stabilization:
   // - Loading token prevents overlapping async flows from clearing each other’s busy state
-  // - Run epoch prevents stale async completions from committing after tab/range changes
+  // - Run epoch prevents stale async completions from committing after account or range changes
   const loadingTokenRef = useRef(0);
   function beginLoading() {
     const token = ++loadingTokenRef.current;
@@ -639,7 +641,7 @@ export default function ReportsPageClient() {
   }
 
   const runEpochRef = useRef(0);
-  const autoRunStartedRef = useRef(false);
+  const autoRunStartedRef = useRef<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const [pnl, setPnl] = useState<any>(null);
@@ -656,14 +658,13 @@ export default function ReportsPageClient() {
   const [categories, setCategories] = useState<any>(null);
 
   async function run() {
-    if (!businessId || !selectedScope) return;
+    if (!businessId || !selectedScope || from > to) return;
 
     const runBusinessId = businessId;
     const runAccountId = accountId;
     const runFrom = from;
     const runTo = to;
     const runYtd = ytd;
-    const runTab = tab;
     const runScope = selectedScope;
 
     const myEpoch = ++runEpochRef.current;
@@ -672,74 +673,44 @@ export default function ReportsPageClient() {
     setErr(null);
 
     try {
-      if (runTab === "overview" || runTab === "monthly" || runTab === "pnl") {
-        const prev = priorRangeForCurrent(rangeMode, runFrom, runTo, ym, year, weekFrom, customFrom, customTo, runYtd);
+      // Commit a single period across all tabs so cash flow and P&L cannot show different scopes.
+      const prev = priorRangeForCurrent(rangeMode, runFrom, runTo, ym, year, weekFrom, customFrom, customTo, runYtd);
 
-        const [
-          resPnl,
-          resPnlPrev,
-          resCash,
-          resCashPrev,
-          cats,
-          ap,
-        ] = await Promise.all([
-          getPnlSummary(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId, ytd: runYtd }),
-          getPnlSummary(runBusinessId, { from: prev.from, to: prev.to, accountId: runAccountId, ytd: prev.ytd }),
-          getCashflowSeries(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId, ytd: runYtd }),
-          getCashflowSeries(runBusinessId, { from: prev.from, to: prev.to, accountId: runAccountId, ytd: prev.ytd }),
-          getCategories(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId }),
-          getApAging(runBusinessId, { asOf: runTo }),
-        ]);
+      const [
+        resPnl,
+        resPnlPrev,
+        resCash,
+        resCashPrev,
+        cats,
+        ap,
+      ] = await Promise.all([
+        getPnlSummary(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId, ytd: runYtd }),
+        getPnlSummary(runBusinessId, { from: prev.from, to: prev.to, accountId: runAccountId, ytd: prev.ytd }),
+        getCashflowSeries(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId, ytd: runYtd }),
+        getCashflowSeries(runBusinessId, { from: prev.from, to: prev.to, accountId: runAccountId, ytd: prev.ytd }),
+        getCategories(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId }),
+        // A missing invoice permission or unavailable aging report must not hide permitted ledger reports.
+        getApAging(runBusinessId, { asOf: runTo }).catch(() => null),
+      ]);
 
-        if (myEpoch !== runEpochRef.current) return;
+      if (myEpoch !== runEpochRef.current) return;
 
-        setLastRunScope(runScope);
-        setPnl(resPnl);
-        setPnlPrev(resPnlPrev);
+      setLastRunScope(runScope);
+      setPnl(resPnl);
+      setPnlPrev(resPnlPrev);
 
-        setCashflow(resCash);
-        setCashflowPrev(resCashPrev);
+      setCashflow(resCash);
+      setCashflowPrev(resCashPrev);
 
-        // Categories + AP (used by Overview / Monthly)
-        setCategories(cats);
-        setApAging(ap);
+      // Categories + AP (used by Overview / Monthly)
+      setCategories(cats);
+      setApAging(ap);
 
-        const catRows = (cats?.rows ?? []).map((r: any) => ({ label: String(r.category ?? "Category"), cents: String(r.amount_cents ?? "0") }));
-        setTopCats(topNByAbs(catRows, 6));
+      const catRows = (cats?.rows ?? []).map((r: any) => ({ label: String(r.category ?? "Category"), cents: String(r.amount_cents ?? "0") }));
+      setTopCats(topNByAbs(catRows, 6));
 
-        const vendorRows = (ap?.rows ?? []).map((r: any) => ({ label: String(r.vendor ?? "Vendor"), cents: String(r.total_cents ?? "0") }));
-        setTopVendorsAp(topNByAbs(vendorRows, 6));
-
-        return;
-      }
-
-      if (runTab === "cashflow") {
-        const prev = priorRangeForCurrent(rangeMode, runFrom, runTo, ym, year, weekFrom, customFrom, customTo, runYtd);
-
-        const [res, resPrev, cats, ap] = await Promise.all([
-          getCashflowSeries(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId, ytd: runYtd }),
-          getCashflowSeries(runBusinessId, { from: prev.from, to: prev.to, accountId: runAccountId, ytd: prev.ytd }),
-          getCategories(runBusinessId, { from: runFrom, to: runTo, accountId: runAccountId }),
-          getApAging(runBusinessId, { asOf: runTo }),
-        ]);
-
-        if (myEpoch !== runEpochRef.current) return;
-
-        setLastRunScope(runScope);
-        setCashflow(res);
-        setCashflowPrev(resPrev);
-
-        setCategories(cats);
-        setApAging(ap);
-
-        const catRows = (cats?.rows ?? []).map((r: any) => ({ label: String(r.category ?? "Category"), cents: String(r.amount_cents ?? "0") }));
-        setTopCats(topNByAbs(catRows, 5));
-
-        const vendorRows = (ap?.rows ?? []).map((r: any) => ({ label: String(r.vendor ?? "Vendor"), cents: String(r.total_cents ?? "0") }));
-        setTopVendorsAp(topNByAbs(vendorRows, 5));
-
-        return;
-      }
+      const vendorRows = (ap?.rows ?? []).map((r: any) => ({ label: String(r.vendor ?? "Vendor"), cents: String(r.total_cents ?? "0") }));
+      setTopVendorsAp(topNByAbs(vendorRows, 6));
 
     } catch (e: any) {
       if (myEpoch !== runEpochRef.current) return;
@@ -748,15 +719,6 @@ export default function ReportsPageClient() {
       endLoading(loadingToken);
     }
   }
-
-  // Switching tabs should never empty-clear existing results.
-  // We keep the last known results for each tab until the user runs a new report (deterministic, no blank flicker).
-  useEffect(() => {
-    setErr(null);
-    runEpochRef.current += 1;
-    setLoading(false);
-
-  }, [tab]);
 
   // Do NOT empty-clear results while the user adjusts range controls.
   // Keep prior results visible until they click Run report again (more readable, deterministic).
@@ -775,15 +737,17 @@ export default function ReportsPageClient() {
   }, [rangeMode]);
 
   useEffect(() => {
-    if (autoRunStartedRef.current || tab !== "overview" || !businessId || !selectedScope || !defaultReportScopeReady) return;
-    autoRunStartedRef.current = true;
+    if (!businessId || !selectedScope || !defaultReportScopeReady) return;
+    const key = businessId + "/" + accountId;
+    if (autoRunStartedRef.current === key) return;
+    autoRunStartedRef.current = key;
     void run();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [businessId, defaultReportScopeReady, selectedScope, tab]);
+  }, [businessId, defaultReportScopeReady, selectedScope, accountId]);
 
   const overviewReady = Boolean(pnl && cashflow);
   const overviewHasActivity = pnlHasLedgerActivity(pnl) || cashflowHasLedgerActivity(cashflow);
-  const overviewShouldPrepare = !overviewReady && (loading || reportScopeResolving || (!hasRequestedReport && Boolean(selectedScope)));
+  const overviewShouldPrepare = !overviewReady && (loading || reportScopeResolving || (!hasRequestedReport && defaultReportScopeReady));
 
   const pnlReady = Boolean(pnl);
   const pnlHasActivity = pnlHasLedgerActivity(pnl);
@@ -971,11 +935,16 @@ export default function ReportsPageClient() {
                   </div>
                 </div>
 
-                <Button className="ml-2 h-7 px-3 text-xs" onClick={run} disabled={!businessId || loading}>
+                <Button className="ml-2 h-7 px-3 text-xs" onClick={run} disabled={!selectedScope || loading || from > to}>
                     {loading ? (pnl || cashflow ? "Refreshing..." : "Preparing...") : "Run report"}
                 </Button>
 
-                {err ? <div className="ml-2 text-xs text-bb-status-danger-fg">{err}</div> : null}
+                {lastRunScope && !apAging && !loading && (
+              <div role="status" className="ml-2 text-xs text-bb-status-warning-fg">
+                Unpaid bills could not be loaded. The report excludes those details.
+              </div>
+            )}
+            {from > to || err ? <div role="alert" className="ml-2 text-xs text-bb-status-danger-fg">{from > to ? "Choose an end date on or after the start date." : err}</div> : null}
               </>
             }
             right={null}
@@ -995,7 +964,7 @@ export default function ReportsPageClient() {
               ) : !overviewReady && reportScopeMissing ? (
                 <div className="text-sm text-bb-text-muted">Select a business and account scope to prepare Financial Overview.</div>
               ) : !overviewReady ? (
-                <ReportLoadingState title="Financial Overview" scope={selectedScope} />
+                <div className="text-sm text-bb-text-muted">Run the report to prepare Financial Overview.</div>
               ) : !overviewHasActivity ? (
                 <ReportEmptyState currentScope={selectedScope} shownScope={lastRunScope} />
               ) : (
@@ -1062,8 +1031,8 @@ export default function ReportsPageClient() {
                         {hasMultiMonthSeries(pnl.monthly ?? []) ? (
                           <ComboBarLineChart
                             title="Income vs Expenses (bars) + Net (line)"
-                            rangeMode={rangeMode}
-                            rangeTo={to}
+                            rangeMode={lastRunScope?.rangeMode ?? rangeMode}
+                            rangeTo={lastRunScope?.to ?? to}
                             months={(pnl.monthly ?? []).map((m: any) => m.month)}
                             barA={(pnl.monthly ?? []).map((m: any) => m.income_cents)}
                             barB={(pnl.monthly ?? []).map((m: any) => m.expense_cents)}
@@ -1081,14 +1050,14 @@ export default function ReportsPageClient() {
                     <div className="rounded-md border border-bb-border p-3">
                       <div className="flex items-center gap-2 text-xs font-semibold text-bb-text">
                         <LineChart className="h-4 w-4 text-bb-text-muted" />
-                        Net Cash Flow (Last 6 Months)
+                        Cash flow trend {cashflow.trend_from && `(${cashflow.trend_from} to ${cashflow.to})`}
                       </div>
                       <div className="mt-2">
                         {hasMultiMonthSeries(cashflow.monthly ?? []) ? (
                           <ComboBarLineChart
                             title="Cash In vs Cash Out (bars) + Cumulative net change (line)"
-                            rangeMode={rangeMode}
-                            rangeTo={to}
+                            rangeMode={lastRunScope?.rangeMode ?? rangeMode}
+                            rangeTo={lastRunScope?.to ?? to}
                             months={(cashflow.monthly ?? []).map((m: any) => m.month)}
                             barA={(cashflow.monthly ?? []).map((m: any) => m.cash_in_cents)}
                             barB={(cashflow.monthly ?? []).map((m: any) => m.cash_out_cents)}
@@ -1207,7 +1176,7 @@ export default function ReportsPageClient() {
                     </div>
 
                     <div className="rounded-md border border-bb-border p-3">
-                      <div className="text-xs font-semibold text-bb-text">Top Vendors (AP)</div>
+                      <div className="text-xs font-semibold text-bb-text">Top vendors by unpaid bills across this business</div>
                       <div className="mt-2 space-y-1">
                         {(topVendorsAp ?? []).map((r, i) => (
                           <div key={`${r.label}-${i}`} className="flex items-center justify-between text-xs">
@@ -1217,7 +1186,7 @@ export default function ReportsPageClient() {
                             </div>
                           </div>
                         ))}
-                        {(topVendorsAp ?? []).length === 0 ? <div className="text-xs text-bb-text-muted">No AP vendor data.</div> : null}
+                        {(topVendorsAp ?? []).length === 0 ? <div className="text-xs text-bb-text-muted">{apAging ? "No unpaid bills for this date." : "Unpaid bill details are unavailable."}</div> : null}
                       </div>
                     </div>
                   </div>
@@ -1226,7 +1195,7 @@ export default function ReportsPageClient() {
 
               <ReportFootnote
                 lines={[
-                  "Monthly Review is deterministic: highlights top categories and AP vendors for the selected range.",
+                  "Categories reflect the selected range. Unpaid bills cover the whole business as of the end date.",
                   "No AI output. Closed periods are read-only.",
                 ]}
               />
@@ -1338,8 +1307,8 @@ export default function ReportsPageClient() {
                       {hasMultiMonthSeries(pnl.monthly ?? []) ? (
                         <ComboBarLineChart
                           title="Income vs Expenses (bars) + Net per period (line)"
-                          rangeMode={rangeMode}
-                          rangeTo={to}
+                          rangeMode={lastRunScope?.rangeMode ?? rangeMode}
+                          rangeTo={lastRunScope?.to ?? to}
                           months={(pnl.monthly ?? []).map((m: any) => m.month)}
                           barA={(pnl.monthly ?? []).map((m: any) => m.income_cents)}
                           barB={(pnl.monthly ?? []).map((m: any) => m.expense_cents)}
@@ -1353,7 +1322,7 @@ export default function ReportsPageClient() {
                       )}
                     </div>
 
-                    {ytd && pnl.ytd ? (
+                    {lastRunScope?.ytd && pnl.ytd ? (
                       <div className="mt-3 rounded-md border border-bb-border p-3">
                         <div className="text-xs text-bb-text-muted">YTD ({pnl.ytd.from} → {pnl.ytd.to})</div>
                         <div className="mt-2 grid grid-cols-3 gap-3">
@@ -1385,7 +1354,7 @@ export default function ReportsPageClient() {
                   <div className="rounded-md border border-bb-border overflow-hidden">
                     <div className="bg-bb-table-header px-3 h-9 flex items-center justify-between">
                       <div className="text-xs font-semibold text-bb-text">Monthly</div>
-                      <div className="text-[11px] text-bb-text-muted">{ytd ? "Fiscal YTD buckets" : "Selected month"}</div>
+                      <div className="text-[11px] text-bb-text-muted">{lastRunScope?.ytd ? "Fiscal YTD buckets" : "Monthly breakdown"}</div>
                     </div>
 
                     <div className="overflow-x-auto">
@@ -1537,8 +1506,8 @@ export default function ReportsPageClient() {
                       {hasMultiMonthSeries(cashflow.monthly ?? []) ? (
                         <ComboBarLineChart
                           title="Cash In vs Cash Out (bars) + Cumulative net cash change (line)"
-                          rangeMode={rangeMode}
-                          rangeTo={to}
+                          rangeMode={lastRunScope?.rangeMode ?? rangeMode}
+                          rangeTo={lastRunScope?.to ?? to}
                           months={(cashflow.monthly ?? []).map((m: any) => m.month)}
                           barA={(cashflow.monthly ?? []).map((m: any) => m.cash_in_cents)}
                           barB={(cashflow.monthly ?? []).map((m: any) => m.cash_out_cents)}
@@ -1562,7 +1531,7 @@ export default function ReportsPageClient() {
                     <div className="rounded-md border border-bb-border overflow-hidden">
                       <div className="bg-bb-table-header px-3 h-9 flex items-center justify-between">
                         <div className="text-xs font-semibold text-bb-text">Monthly</div>
-                        <div className="text-[11px] text-bb-text-muted">{ytd ? "Fiscal YTD buckets" : "Selected month"}</div>
+                        <div className="text-[11px] text-bb-text-muted">{cashflow.trend_from ? `Trend from ${cashflow.trend_from} to ${cashflow.to}` : "Monthly trend"}</div>
                       </div>
 
                       <div className="overflow-x-auto">

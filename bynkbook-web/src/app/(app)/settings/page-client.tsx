@@ -12,7 +12,7 @@ import { AppDatePicker } from "@/components/primitives/AppDatePicker";
 import { userFacingErrorMessage } from "@/lib/errors/app-error";
 import { signOutAndClearSession } from "@/lib/auth/sessionPolicy";
 import { formatDateOnlyShort, normalizeDateOnly } from "@/lib/dateOnly";
-import { parseMoneyToCents } from "@/lib/money";
+import { parseMoneyToCents, parsePlanningAmount } from "@/lib/money";
 import { isCashAccountType, supportsBankConnection } from "@/lib/accountCapabilities";
 
 import { useBusinesses } from "@/lib/queries/useBusinesses";
@@ -1898,19 +1898,19 @@ export default function SettingsPageClient() {
 
                 <div className="space-y-1">
                   <Label htmlFor="settings-field-3" className="text-[11px]">Days tolerance</Label>
-                  <Input id="settings-field-3" className={inputH7} value={bkDaysTol} onChange={(e) => setBkDaysTol(e.target.value.replace(/[^0-9]/g, ""))} />
+                  <Input id="settings-field-3" className={inputH7} value={bkDaysTol} onChange={(e) => setBkDaysTol(e.target.value)} />
                   <div className="text-[11px] text-muted-foreground">Maximum days difference between ledger and bank transaction dates.</div>
                 </div>
 
                 <div className="space-y-1">
                   <Label htmlFor="settings-field-4" className="text-[11px]">Duplicate detection window (days)</Label>
-                  <Input id="settings-field-4" className={inputH7} value={bkDupWindow} onChange={(e) => setBkDupWindow(e.target.value.replace(/[^0-9]/g, ""))} />
+                  <Input id="settings-field-4" className={inputH7} value={bkDupWindow} onChange={(e) => setBkDupWindow(e.target.value)} />
                   <div className="text-[11px] text-muted-foreground">Time window to check for potential duplicate entries.</div>
                 </div>
 
                 <div className="space-y-1">
                   <Label htmlFor="settings-field-5" className="text-[11px]">Stale check threshold (days)</Label>
-                  <Input id="settings-field-5" className={inputH7} value={bkStaleDays} onChange={(e) => setBkStaleDays(e.target.value.replace(/[^0-9]/g, ""))} />
+                  <Input id="settings-field-5" className={inputH7} value={bkStaleDays} onChange={(e) => setBkStaleDays(e.target.value)} />
                   <div className="text-[11px] text-muted-foreground">Days before an uncleared check is flagged as stale.</div>
                 </div>
               </div>
@@ -1950,7 +1950,11 @@ export default function SettingsPageClient() {
                         setBkMsg(null);
 
                         try {
-                          const cents = Math.max(0, Math.round(Number(bkAmountTol || "0") * 100));
+                          const cents = parsePlanningAmount(bkAmountTol);
+                        if (cents === null || [bkDaysTol, bkDupWindow, bkStaleDays].some(value => !/^\d+$/.test(value.trim()) || Number(value) > 3650)) {
+                          setBkError("Enter a nonnegative amount with up to two decimal places and whole days from 0 to 3650.");
+                          return;
+                        }
                           const payload = {
                             amountToleranceCents: String(cents),
                             daysTolerance: Number(bkDaysTol || "0"),
