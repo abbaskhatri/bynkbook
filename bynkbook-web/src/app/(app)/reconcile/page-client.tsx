@@ -189,6 +189,13 @@ type ReconcileEntrySuggestion = {
 };
 
 export default function ReconcilePageClient() {
+  // Scope pending requests, dialogs and cached row selections to one ledger.
+  const params = useSearchParams();
+  const business = params.get("businessId") ?? params.get("businessesId");
+  return <AccountReconcile key={JSON.stringify([business, params.get("accountId")])} />;
+}
+
+function AccountReconcile() {
   const router = useRouter();
   const sp = useSearchParams();
   const qc = useQueryClient();
@@ -215,7 +222,10 @@ export default function ReconcilePageClient() {
 
   const accountsQ = useAccounts(selectedBusinessId);
 
+  const [placementError, setPlacementError] = useState<string | null>(null);
+  const [placementRetry, setPlacementRetry] = useState(0);
   const bannerMsg =
+    placementError ||
     appErrorMessageOrNull(businessesQ.error) ||
     appErrorMessageOrNull(accountsQ.error) ||
     null;
@@ -424,8 +434,8 @@ export default function ReconcilePageClient() {
 
   const canWriteReconcileEffective = useMemo(() => {
     // Allowlist remains hard rail; policy only blocks when explicitly known and denying
-    return canWrite && (policyReconcileWrite === null ? true : policyReconcileWrite);
-  }, [canWrite, policyReconcileWrite]);
+    return !placementError && canWrite && (policyReconcileWrite === null ? true : policyReconcileWrite);
+  }, [canWrite, policyReconcileWrite, placementError]);
 
   const canWriteSnapshotsEffective = useMemo(() => {
     return canWriteSnapshots && (policyReconcileWrite === null ? true : policyReconcileWrite);
@@ -1047,7 +1057,7 @@ export default function ReconcilePageClient() {
             }
           }
         } finally {
-          setBankLoadingByStatus((prev) => {
+          if (myEpoch === refreshEpochRef.current) setBankLoadingByStatus((prev) => {
             const next = { ...prev };
             for (const status of statusesToLoad) next[status] = false;
             return next;
@@ -1090,11 +1100,11 @@ export default function ReconcilePageClient() {
       if (refreshInFlightRef.current === run) refreshInFlightRef.current = null;
 
       // Run at most one queued refresh (latest wins)
-      const queued = refreshQueuedOptsRef.current;
-      refreshQueuedOptsRef.current = null;
+      const queued = myEpoch === refreshEpochRef.current ? refreshQueuedOptsRef.current : null;
+      if (myEpoch === refreshEpochRef.current) refreshQueuedOptsRef.current = null;
       if (queued) {
         // Fire-and-forget (do not cascade waits / storms)
-        void refreshBankAndMatches(queued);
+        void refreshBankAndMatchesRef.current(queued);
       }
     }
   }
@@ -1500,7 +1510,7 @@ export default function ReconcilePageClient() {
     setSyncMsg(syncParts.join(" • "));
     if (pendingCount > 0) {
       setPendingMsgTone("warning");
-      setPendingMsg("Pending shown read-only until posted.");
+      setPendingMsg("Pending transactions can be matched once posted.");
     } else if (refreshUnavailable) {
       setPendingMsgTone("warning");
       setPendingMsg(
@@ -1809,6 +1819,11 @@ export default function ReconcilePageClient() {
     if (!selectedAccountId) return;
 
     // Reset first-load truth hydration for the new scope before fetching.
+    ++refreshEpochRef.current;
+    refreshInFlightRef.current = null;
+    refreshQueuedOptsRef.current = null;
+    setMatchesLoading(false);
+    setEntriesTruthSnapshot(null);
     setBankTruthHydrated(false);
     setMatchGroupsTruthHydrated(false);
     setBankTx([]);
@@ -1945,6 +1960,7 @@ export default function ReconcilePageClient() {
     return arr;
   }, [allEntriesSorted]);
 
+  const [verifiedBankRows, setVerifiedBankRows] = useState<typeof bankTx | null>(null);
   const bankTxSorted = useMemo(() => {
     const arr = [...bankTx];
     arr.sort(compareBankDateAsc);
@@ -1977,11 +1993,14 @@ export default function ReconcilePageClient() {
 
         if (cancelled || requestSeq !== placementSummaryRequestSeqRef.current) return;
         setMatchGroups(matchGroupsFromPlacementSummary(summary));
+        setVerifiedBankRows(bankTxSorted);
+        setPlacementError(null);
         setMatchGroupsTruthHydrated(true);
       } catch {
         if (cancelled || requestSeq !== placementSummaryRequestSeqRef.current) return;
-        setMatchGroups([]);
-        setMatchGroupsTruthHydrated(true);
+        // Missing placement data cannot establish that a row is unmatched.
+        setMatchGroupsTruthHydrated(false);
+        setPlacementError("Couldn't verify existing matches. Retry before creating or matching entries.");
       } finally {
         if (!cancelled && requestSeq === placementSummaryRequestSeqRef.current) {
           setMatchGroupsLoading(false);
@@ -2003,6 +2022,7 @@ export default function ReconcilePageClient() {
     entriesBackgroundPageCount,
     bankTxSorted,
     allEntriesSorted,
+    placementRetry,
     from,
     to,
   ]);
@@ -3057,6 +3077,7 @@ export default function ReconcilePageClient() {
 
   const bankTruthReady =
     bankTruthHydrated &&
+    verifiedBankRows === bankTxSorted &&
     activeBankStatusLoaded &&
     matchGroupsTruthHydrated &&
     !bankTxLoading &&
@@ -3291,7 +3312,7 @@ const displayBankActiveList = useMemo(() => {
       : `${bankScopeRowsCopy} • Unmatched has full-account counts.`;
   const bankPendingCopy =
     bankTab === "unmatched" && bankPendingUnmatchedCount > 0
-      ? `${bankPendingUnmatchedCount} pending shown read-only until posted.`
+      ? `${bankPendingUnmatchedCount} pending. Matching is available after posting.`
       : null;
   const entriesScopeCopy = `Ledger ${entriesLoadedCount}${entriesHitApiLimit ? "+" : ""} loaded • Showing ${expectedTab === "expected" ? displayEntriesExpectedList.length : displayEntriesMatchedList.length} of ${expectedTab === "expected" ? displayExpectedCount : displayMatchedCount}`;
   const activeBankHiddenBySearch =
@@ -3638,6 +3659,10 @@ const displayBankActiveList = useMemo(() => {
   // Auth handled by AppShell
   // Phase 2: targeted retry (prevents full router.refresh storms)
   async function retryReconcileSurfaces() {
+    if (placementError) {
+      setPlacementRetry((value) => value + 1);
+      return;
+    }
     await refreshBankAndMatches({ preserveOnEmpty: true });
     await entriesQ.refetch?.();
   }
@@ -5233,7 +5258,7 @@ const displayBankActiveList = useMemo(() => {
                       if (pendingCount > 0) syncParts.push(`${pendingCount} pending`);
                       setSyncMsg(syncParts.join(" • "));
                       setPendingMsgTone("warning");
-                      setPendingMsg(pendingCount > 0 ? "Pending shown read-only until posted." : null);
+                      setPendingMsg(pendingCount > 0 ? "Pending transactions can be matched once posted." : null);
                     } else {
                       setSyncMsg(null);
                       setPendingMsg(null);
