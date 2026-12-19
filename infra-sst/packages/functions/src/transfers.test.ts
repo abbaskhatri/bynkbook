@@ -1,0 +1,71 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { handler } from "./transfers";
+
+const mocks = vi.hoisted(() => ({
+  legs: vi.fn(), update: vi.fn(), transfer: vi.fn(), closed: vi.fn(),
+}));
+vi.mock("./lib/db", () => ({
+  getPrisma: async () => ({
+    userBusinessRole: { findFirst: async () => ({ role: "OWNER" }) },
+    account: { findFirst: async () => ({ id: "existing" }) },
+    transfer: { findFirst: async () => ({ id: "t", from_account_id: "A", to_account_id: "B" }) },
+    entry: { findMany: mocks.legs },
+    $transaction: (run: (tx: unknown) => Promise<void>) => run({
+      transfer: { updateMany: mocks.transfer }, entry: { updateMany: mocks.update },
+    }),
+  }),
+}));
+vi.mock("./lib/activityLog", () => ({ logActivity: vi.fn() }));
+vi.mock("./lib/authz", () => ({ authorizeWrite: async () => ({ allowed: true }) }));
+vi.mock("./lib/closedPeriods", () => ({ assertNotClosedPeriod: mocks.closed }));
+
+const legs = [
+  { id: "1", account_id: "A", amount_cents: -1250n, date: new Date("2026-01-01") },
+  { id: "2", account_id: "B", amount_cents: 1250n, date: new Date("2026-01-01") },
+];
+
+function edit(accountId: string, body: object) {
+  return handler({
+    requestContext: { authorizer: { jwt: { claims: { sub: "owner" } } },
+      http: { method: "PUT", path: "/transfers/t" } },
+    pathParameters: { accountId, businessId: "biz", transferId: "t" },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("transfer updates", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.legs.mockResolvedValue(legs);
+    mocks.closed.mockResolvedValue({ ok: true });
+  });
+
+  it.each([["A", -1500], ["B", 1500]] as const)("preserves both accounts from %s", async (id, amount) => {
+    expect((await edit(id, { amount_cents: amount })).statusCode).toBe(200);
+    expect(mocks.update.mock.calls.map(([{ data }]) => [data.account_id, data.amount_cents]))
+      .toEqual([["A", -1500n], ["B", 1500n]]);
+  });
+
+  it("keeps a receiving-side memo edit balanced without an amount", async () => {
+    expect((await edit("B", { memo: "Reference" })).statusCode).toBe(200);
+    expect(mocks.transfer.mock.calls[0][0].data).toMatchObject({ from_account_id: "A", to_account_id: "B" });
+    expect(mocks.update.mock.calls.map(([{ data }]) => data.amount_cents)).toEqual([-1250n, 1250n]);
+  });
+
+  it("rejects same-account and malformed updates before any writes", async () => {
+    expect((await edit("B", { to_account_id: "B" })).statusCode).toBe(400);
+    expect((await edit("A", { amount_cents: "1.5" })).statusCode).toBe(400);
+    mocks.legs.mockResolvedValueOnce([legs[0], { ...legs[1], amount_cents: 5n }]);
+    expect((await edit("A", {})).statusCode).toBe(409);
+    expect(mocks.transfer).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("checks the original period even when the new date is open", async () => {
+    mocks.closed.mockImplementation(async ({ dateInput }) => dateInput === "2026-01-01"
+      ? { ok: false, response: { statusCode: 409 } } : { ok: true });
+    expect((await edit("B", { date: "2026-04-01" })).statusCode).toBe(409);
+    expect(mocks.transfer).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+});
