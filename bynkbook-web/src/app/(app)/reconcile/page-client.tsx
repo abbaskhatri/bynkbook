@@ -432,26 +432,30 @@ function AccountReconcile() {
     return canWriteByRolePolicy(rolePolicyRows, selectedBusinessRole, "reconcile");
   }, [rolePolicyRows, selectedBusinessRole]);
 
+  const [failedBankStatuses, setFailedBankStatuses] = useState<Array<"matched" | "unmatched">>([]);
+  const bankRefreshFailed = failedBankStatuses.length > 0;
   const canWriteReconcileEffective = useMemo(() => {
     // Allowlist remains hard rail; policy only blocks when explicitly known and denying
-    return !placementError && canWrite && (policyReconcileWrite === null ? true : policyReconcileWrite);
-  }, [canWrite, policyReconcileWrite, placementError]);
+    return !bankRefreshFailed && !placementError && canWrite && (policyReconcileWrite === null ? true : policyReconcileWrite);
+  }, [canWrite, policyReconcileWrite, placementError, bankRefreshFailed]);
 
   const canWriteSnapshotsEffective = useMemo(() => {
-    return canWriteSnapshots && (policyReconcileWrite === null ? true : policyReconcileWrite);
-  }, [canWriteSnapshots, policyReconcileWrite]);
+    return !bankRefreshFailed && canWriteSnapshots && (policyReconcileWrite === null ? true : policyReconcileWrite);
+  }, [canWriteSnapshots, policyReconcileWrite, bankRefreshFailed]);
 
   const reconcileWriteReason = useMemo(() => {
     if (!canWrite) return noPermTitle;
+    if (bankRefreshFailed) return "Retry the bank refresh before reconciling.";
     if (policyReconcileWrite === false) return policyDeniedTitle;
     return null;
-  }, [canWrite, noPermTitle, policyReconcileWrite]);
+  }, [canWrite, noPermTitle, policyReconcileWrite, bankRefreshFailed]);
 
   const snapshotWriteReason = useMemo(() => {
     if (!canWriteSnapshots) return noPermTitle;
+    if (bankRefreshFailed) return "Retry the bank refresh before reconciling.";
     if (policyReconcileWrite === false) return policyDeniedTitle;
     return null;
-  }, [canWriteSnapshots, noPermTitle, policyReconcileWrite]);
+  }, [canWriteSnapshots, noPermTitle, policyReconcileWrite, bankRefreshFailed]);
 
   useEffect(() => {
     if (businessesQ.isLoading) return;
@@ -1025,12 +1029,12 @@ function AccountReconcile() {
           bankItems = next;
 
           if (myEpoch === refreshEpochRef.current) {
+            setFailedBankStatuses(prev => prev.filter(status => !statusesToLoad.includes(status)));
+            setBankTruthHydrated(true);
             setBankTx((prev) => {
               let merged = prev;
               for (const status of statusesToLoad) {
                 const statusItems = nextByStatus.get(status) ?? [];
-                const previousStatusCount = merged.filter((row: any) => row?.__reconcile_loaded_status === status).length;
-                if (opts?.preserveOnEmpty && statusItems.length === 0 && previousStatusCount > 0) continue;
                 merged = replaceBankTransactionsForStatus(merged, status, statusItems);
               }
               return merged;
@@ -1050,11 +1054,7 @@ function AccountReconcile() {
           }
         } catch {
           if (myEpoch === refreshEpochRef.current) {
-            setBankTx((prev) => (opts?.preserveOnEmpty ? prev : []));
-            if (!opts?.preserveOnEmpty) {
-              setBankNextCursorByStatus({ all: null, unmatched: null, matched: null });
-              setBankLoadedScopeByStatus({ unmatched: "", matched: "" });
-            }
+            setFailedBankStatuses(prev => Array.from(new Set([...prev, ...statusesToLoad])));
           }
         } finally {
           if (myEpoch === refreshEpochRef.current) setBankLoadingByStatus((prev) => {
@@ -1064,7 +1064,7 @@ function AccountReconcile() {
           });
           if (myEpoch === refreshEpochRef.current) {
             setBankTxLoading(false);
-            setBankTruthHydrated(true);
+
           }
         }
       })();
@@ -1127,16 +1127,17 @@ function AccountReconcile() {
             status: "all",
           });
           const items = mg?.items ?? [];
+          if (requestSeq !== allMatchGroupsRequestSeqRef.current) return [];
           setAllMatchGroups(items);
           setAllMatchGroupsLoadedScope(scopeKey);
           return items;
         } catch (error: any) {
-          setAllMatchGroups([]);
-          setAllMatchGroupsLoadedScope(scopeKey);
+          if (requestSeq !== allMatchGroupsRequestSeqRef.current) return [];
+          setAllMatchGroupsLoadedScope("");
           setAllMatchGroupsError(error?.message ?? "Unable to load reconciliation history");
           return [];
         } finally {
-          setAllMatchGroupsLoading(false);
+          if (requestSeq === allMatchGroupsRequestSeqRef.current) setAllMatchGroupsLoading(false);
           if (allMatchGroupsRequestSeqRef.current === requestSeq) allMatchGroupsInFlightRef.current = null;
         }
       })();
@@ -1825,6 +1826,10 @@ function AccountReconcile() {
     setMatchesLoading(false);
     setEntriesTruthSnapshot(null);
     setBankTruthHydrated(false);
+    setFailedBankStatuses([]);
+    ++allMatchGroupsRequestSeqRef.current;
+    allMatchGroupsInFlightRef.current = null;
+    setAllMatchGroupsLoading(false);
     setMatchGroupsTruthHydrated(false);
     setBankTx([]);
     setBankTruthSnapshot(null);
@@ -3075,7 +3080,9 @@ function AccountReconcile() {
   const activeBankStatusLoaded = bankStatusLoaded[bankTab];
   const activeBankStatusLoading = bankLoadingByStatus[bankTab];
 
+  const activeBankFailed = failedBankStatuses.includes(bankTab);
   const bankTruthReady =
+    !activeBankFailed &&
     bankTruthHydrated &&
     verifiedBankRows === bankTxSorted &&
     activeBankStatusLoaded &&
@@ -3244,6 +3251,8 @@ const displayBankActiveList = useMemo(() => {
 
   const activeBankNextCursor = bankNextCursorByStatus[bankTab] ?? null;
 
+  const bankSummaryPlaceholder = bankRefreshFailed || placementError ? "Unavailable"
+    : !bankStatusLoaded.unmatched || !matchGroupsTruthHydrated ? "Loading" : null;
   const bankPanelHasRows = displayBankActiveList.length > 0;
   const bankPanelHasSettledSnapshot = !!bankTruthSnapshot && (bankTruthHydrated || matchGroupsTruthHydrated);
   const bankPanelShowInitialLoading =
@@ -3305,7 +3314,7 @@ const displayBankActiveList = useMemo(() => {
     : activeBankStatusLoading
       ? "Rows loading."
       : "Rows not loaded.";
-  const bankScopeCopy = bankTab === "unmatched" && bankScopeCountsReady
+  const bankScopeCopy = activeBankFailed ? "Bank rows unavailable. Retry the bank refresh." : bankTab === "unmatched" && bankScopeCountsReady
     ? `All-time ${bankAllTimeUnmatchedLabel} • Range ${bankRangeUnmatchedLabel} (${dateRangeText}) • ${bankScopeRowsCopy}`
     : bankTab === "unmatched"
       ? `${bankScopeRowsCopy} • ${bankScopeCountsNote}`
@@ -3319,12 +3328,12 @@ const displayBankActiveList = useMemo(() => {
     searchQ && activeBankStatusLoaded
       ? Math.max(0, activeBankLoadedRowsCount - (bankTab === "unmatched" ? displayBankUnmatchedCount : displayBankMatchedCount))
       : 0;
-  const bankUnmatchedTabLabel = bankStatusLoaded.unmatched
+  const bankUnmatchedTabLabel = failedBankStatuses.includes("unmatched") ? "Unmatched (unavailable)" : bankStatusLoaded.unmatched
     ? `Unmatched (${displayBankUnmatchedCount})`
     : bankLoadingByStatus.unmatched
       ? "Unmatched (loading)"
       : "Unmatched (Not loaded yet)";
-  const bankMatchedTabLabel = bankStatusLoaded.matched
+  const bankMatchedTabLabel = failedBankStatuses.includes("matched") ? "Matched (unavailable)" : bankStatusLoaded.matched
     ? `Matched (${displayBankMatchedCount})`
     : bankLoadingByStatus.matched
       ? "Matched (loading)"
@@ -3586,11 +3595,11 @@ const displayBankActiveList = useMemo(() => {
     <div className="px-3 pb-1">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-bb-border bg-bb-surface-soft px-2 py-1 text-[11px] leading-4">
         <span className="inline-flex items-center gap-1 text-bb-text-muted">
-          Remaining <span className="font-semibold text-bb-text tabular-nums">{formatUsdFromCents(bankStateSummary.remainingAbsTotal)}</span>
+          Remaining <span className="font-semibold text-bb-text tabular-nums">{bankSummaryPlaceholder ?? formatUsdFromCents(bankStateSummary.remainingAbsTotal)}</span>
           {refreshBusy ? <TinySpinner /> : null}
         </span>
         <span className="text-bb-text-muted">
-          Bank <span className="font-semibold text-bb-text">{displayBankUnmatchedCount} unmatched</span>
+          Bank <span className="font-semibold text-bb-text">{bankSummaryPlaceholder ?? (displayBankUnmatchedCount + " unmatched")}</span>
         </span>
         <span className="inline-flex items-center gap-1 text-bb-text-muted">
           Entries <span className="font-semibold text-bb-text">Expected {entryStateSummary.expectedN} • Matched {entryStateSummary.matchedN}</span>
@@ -3726,6 +3735,9 @@ const displayBankActiveList = useMemo(() => {
           <FilterBar left={filterLeft} right={null} />
         </div>
 
+        {failedBankStatuses.length > 0 && <InlineBanner title="Bank refresh failed"
+          message="Bank rows may be incomplete or outdated. Reload before reconciling."
+          onRetry={() => void refreshBankAndMatches({ statuses: failedBankStatuses, skipLegacyMatches: true })} />}
         {(bannerMsg || mutErr) ? (
           <div className="px-3 pb-2">
             {bannerMsg ? (
@@ -4379,7 +4391,7 @@ const displayBankActiveList = useMemo(() => {
 
       <section className="space-y-2 lg:hidden" aria-label="Reconciliation work queue">
         <div className="flex gap-1 rounded-lg border border-bb-border bg-bb-surface-soft p-1" aria-label="Choose review queue">
-          <Button className="min-h-11 flex-1" variant={mobileQueue === "bank" ? "default" : "ghost"} aria-pressed={mobileQueue === "bank"} onClick={() => setMobileQueue("bank")}>Bank · {bankPanelShowInitialLoading ? "…" : displayBankActiveList.length}</Button>
+          <Button className="min-h-11 flex-1" variant={mobileQueue === "bank" ? "default" : "ghost"} aria-pressed={mobileQueue === "bank"} onClick={() => setMobileQueue("bank")}>Bank · {activeBankFailed ? "Unavailable" : bankPanelShowInitialLoading ? "…" : displayBankActiveList.length}</Button>
           <Button className="min-h-11 flex-1" variant={mobileQueue === "ledger" ? "default" : "ghost"} aria-pressed={mobileQueue === "ledger"} onClick={() => setMobileQueue("ledger")}>Ledger · {entriesTruthBlocking ? "…" : displayEntriesActiveList.length}</Button>
         </div>
         {mobileQueue === "bank" ? <div className="space-y-2">
@@ -4388,9 +4400,11 @@ const displayBankActiveList = useMemo(() => {
               <h2 className="text-sm font-semibold text-bb-text">Bank transactions</h2>
               <p className="text-xs text-bb-text-muted">Review the bank item first, then confirm its ledger match.</p>
             </div>
-            <span className="text-xs font-semibold tabular-nums text-bb-text-muted">{displayBankActiveList.length}</span>
+            <span className="text-xs font-semibold tabular-nums text-bb-text-muted">{activeBankFailed ? "Unavailable" : bankPanelShowInitialLoading ? "Loading" : displayBankActiveList.length}</span>
           </div>
-          {bankPanelShowInitialLoading ? (
+          {activeBankFailed ? (
+                <EmptyState label="Bank transactions unavailable. Use Retry above." />
+              ) : bankPanelShowInitialLoading ? (
             <Skeleton className="h-24 w-full rounded-xl" />
           ) : displayBankActiveList.length === 0 ? (
             <EmptyState label={bankEmptyStateLabel} />
@@ -4854,7 +4868,7 @@ const displayBankActiveList = useMemo(() => {
                                       <GitMerge className="h-4 w-4 text-bb-text" />
                                     </button>
                                   </HintWrap>
-                                  
+
                                   <HintWrap disabled={!canWriteReconcileEffective} reason={!canWriteReconcileEffective ? reconcileWriteReason : null}>
                                     <button
                                       type="button"
@@ -5282,7 +5296,7 @@ const displayBankActiveList = useMemo(() => {
 
           <div className="px-3 pb-1.5">
             <div role="status" className="h-5 overflow-hidden text-[11px] text-bb-text-muted">
-              {bankPanelShowStatusWhileRows ? (
+              {!activeBankFailed && bankPanelShowStatusWhileRows ? (
                 <span className="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
                   <TinySpinner />
                   <span>{bankActivityLabel}</span>
@@ -5331,7 +5345,9 @@ const displayBankActiveList = useMemo(() => {
 
           <div className="relative flex-1 min-h-0 overflow-hidden">
             <div ref={bankScrollRef} className="h-full min-h-0 overflow-y-auto overflow-x-auto">
-              {bankPanelShowInitialLoading ? (
+              {activeBankFailed ? (
+                <EmptyState label="Bank transactions unavailable. Use Retry above." />
+              ) : bankPanelShowInitialLoading ? (
                 <div className="p-3">
                   <Skeleton className="h-24 w-full" />
                 </div>
@@ -6415,7 +6431,7 @@ const displayBankActiveList = useMemo(() => {
               const bankAmt = toBigIntSafe(bank.amount_cents);
               const bankSign = bankAmt < 0n ? -1n : 1n;
               const engineSuggestion = bankMatchSuggestionById.get(String(bank.id)) ?? null;
-              const fallbackSimilarCandidateCount = allEntriesSorted
+              const similarCandidateCount = engineSuggestion?.candidateCount ?? allEntriesSorted
                 .filter((e: any) => {
                   if (matchByEntryId.has(e.id)) return false;
                   const entryAmt = toBigIntSafe(e.amount_cents);
@@ -6425,14 +6441,14 @@ const displayBankActiveList = useMemo(() => {
                 .map((e: any) => scoreEntryCandidate(bank, e))
                 .filter((meta: any) => meta.exactAmount && Number(meta.dtDays ?? 9999) <= 3)
                 .length;
-              const similarCandidateCount = engineSuggestion?.candidateCount ?? fallbackSimilarCandidateCount;
+
               const selectedEntryId = selectedEntries.length === 1 ? String(selectedEntries[0]?.id ?? "") : "";
               const aiConfidence = selectedEntryId
                 ? matchAiSuggestions.find((s) => String(s.entryId) === selectedEntryId)?.confidence ?? null
                 : null;
 
               return (
-                <MatchPairPreview
+                <><MatchPairPreview
                   bank={bank}
                   entries={selectedEntries}
                   accountName={selectedAccountName}
@@ -6440,6 +6456,9 @@ const displayBankActiveList = useMemo(() => {
                   similarCandidateCount={similarCandidateCount}
                   aiConfidence={aiConfidence}
                 />
+                    {selectedEntryId && engineSuggestion?.entryIds.includes(selectedEntryId) && (
+                      <MatchExplanation suggestion={engineSuggestion} />
+                    )}</>
               );
             })()}
 
@@ -6974,7 +6993,7 @@ const displayBankActiveList = useMemo(() => {
               const entryAmt = toBigIntSafe(entry.amount_cents);
               const entrySign = entryAmt < 0n ? -1n : 1n;
               const engineSuggestion = entryMatchSuggestionById.get(String(entry.id)) ?? null;
-              const fallbackSimilarCandidateCount = bankTxSorted
+              const similarCandidateCount = engineSuggestion?.candidateCount ?? bankTxSorted
                 .filter((t: any) => {
                   const remaining = remainingAbsByBankTxnId.get(t.id) ?? 0n;
                   if (remaining <= 0n) return false;
@@ -6985,14 +7004,14 @@ const displayBankActiveList = useMemo(() => {
                 .map((t: any) => scoreBankCandidate(entry, t))
                 .filter((meta: any) => meta.exactAmount && Number(meta.dtDays ?? 9999) <= 3)
                 .length;
-              const similarCandidateCount = engineSuggestion?.candidateCount ?? fallbackSimilarCandidateCount;
+
               const selectedBankId = selectedBanks.length === 1 ? String(selectedBanks[0]?.id ?? "") : "";
               const aiConfidence = selectedBankId
                 ? entryAiSuggestions.find((s) => String(s.bankTransactionId) === selectedBankId)?.confidence ?? null
                 : null;
 
               return (
-                <MatchPairPreview
+                <><MatchPairPreview
                   bank={null}
                   bankTxns={selectedBanks}
                   entries={[entry]}
@@ -7001,6 +7020,9 @@ const displayBankActiveList = useMemo(() => {
                   similarCandidateCount={similarCandidateCount}
                   aiConfidence={aiConfidence}
                 />
+                {selectedBankId && engineSuggestion?.bankTxnId === selectedBankId && (
+                  <MatchExplanation suggestion={engineSuggestion} />
+                )}</>
               );
             })()}
 
@@ -7325,7 +7347,7 @@ const displayBankActiveList = useMemo(() => {
           <div className="h-px bg-bb-border" />
 
           <div className="mt-2 max-h-[64vh] overflow-y-auto overflow-x-auto">
-            {matchesLoading || allMatchGroupsLoading || !allMatchGroupsHydrated ? (
+            {matchesLoading || allMatchGroupsLoading || (!allMatchGroupsHydrated && !allMatchGroupsError) ? (
               <div className="p-2">
                 <div className="mb-2 text-[11px] text-bb-text-muted">
                   Reconciliation history loads when opened.
@@ -8130,4 +8152,15 @@ const displayBankActiveList = useMemo(() => {
       ) : null}
     </div>
   );
+}
+
+
+function MatchExplanation({ suggestion }: { suggestion: ReconcileSuggestion }) {
+  return (<div className="text-xs">
+    {suggestion.cautionReasons.map(reason => <p key={reason} role="alert" className="font-semibold">{reason}</p>)}
+    <details><summary className="cursor-pointer">See why this match was suggested</summary>
+      <ul className="list-disc pl-4">{suggestion.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+      Review both records before confirming.
+    </details>
+  </div>);
 }

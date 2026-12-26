@@ -1,3 +1,4 @@
+import { entryVersion } from "./lib/entryVersion";
 import { isCalendarDay } from "./lib/dateOnly";
   import { getPrisma } from "./lib/db";
   import { assertNotClosedPeriod } from "./lib/closedPeriods";
@@ -121,12 +122,6 @@ import { isCalendarDay } from "./lib/dateOnly";
 
       const suggestedCategoryRaw = body?.suggested_category_id ?? body?.suggestedCategoryId ?? null;
       const suggested_category_id = suggestedCategoryRaw ? String(suggestedCategoryRaw).trim() : null;
-      const categoryOnlyUpdate =
-        body?.category_id !== undefined &&
-        Object.keys(body ?? {}).every((key) =>
-          ["category_id", "categoryId", "suggested_category_id", "suggestedCategoryId"].includes(key)
-        );
-
       const prisma = await getPrisma();
 
       // Permission checks consistent with entries.handler
@@ -149,17 +144,17 @@ import { isCalendarDay } from "./lib/dateOnly";
       if (!acctOk) return json(404, { ok: false, error: "Account not found in this business" });
 
       // Stage 2A: closed period enforcement (409 CLOSED_PERIOD).
-      // Category-only cleanup is metadata and does not change accounting totals,
-      // so it stays allowed even when the entry date is in a closed period.
-      if (!categoryOnlyUpdate) {
-        const existingForCp = await prisma.entry.findFirst({
+      const existingForCp = await prisma.entry.findFirst({
           where: { id: ent, business_id: biz, account_id: acct },
-          select: { date: true },
+          select: { date: true, updated_at: true },
         });
         if (!existingForCp) return json(404, { ok: false, error: "Entry not found" });
 
         // Block if the entry's current date is in a closed period
-        const cpExisting = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: existingForCp.date });
+        if (body.expected_updated_at !== undefined && body.expected_updated_at !== toIso(existingForCp.updated_at)) {
+      return json(409, { ok: false, code: "ENTRY_CHANGED", error: "This entry changed. Refresh and review it before saving." });
+    }
+    const cpExisting = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: existingForCp.date });
         if (!cpExisting.ok) return cpExisting.response;
 
         // If a new date is being provided, also block if the target date is closed
@@ -169,9 +164,8 @@ import { isCalendarDay } from "./lib/dateOnly";
           const cpNew = await assertNotClosedPeriod({ prisma, businessId: biz, dateInput: ymd });
           if (!cpNew.ok) return cpNew.response;
         }
-      }
 
-      // AP invariant: If this entry has ACTIVE bill applications, it becomes immutable for key fields.
+  // AP invariant: If this entry has ACTIVE bill applications, it becomes immutable for key fields.
       // Block editing: amount_cents, vendor_id, account_id, type, method.
       const hasActiveApps = await prisma.billPaymentApplication.count({
         where: { business_id: biz, entry_id: ent, is_active: true },
@@ -191,7 +185,8 @@ import { isCalendarDay } from "./lib/dateOnly";
       }
 
       // Build update payload (PATCH-like behavior for both PUT and PATCH)
-      const data: any = { updated_at: new Date() };
+      const version = entryVersion(existingForCp.updated_at);
+    const data: any = { updated_at: version.next };
 
       if (body.date !== undefined) {
         const d = parseDateYmd(String(body.date ?? ""));
@@ -374,12 +369,13 @@ if (body.category_id !== undefined) {
           business_id: biz,
           account_id: acct,
           deleted_at: null,
+        updated_at: version.where,
         },
         data,
       });
 
       if (!res?.count) {
-        return json(404, { ok: false, error: "Entry not found" });
+        return json(409, { ok: false, code: "ENTRY_CHANGED", error: "Entry changed. Refresh before editing again." });
       }
 
       const updated = await prisma.entry.findFirst({
@@ -390,7 +386,8 @@ if (body.category_id !== undefined) {
         return json(404, { ok: false, error: "Entry not found after update" });
       }
 
-      if (body.category_id !== undefined && updated.category_id) {
+      let feedbackSaved = true;
+    if (body.category_id !== undefined && updated.category_id) {
         await writeCategoryMemoryFeedback({
           prisma,
           business_id: biz,
@@ -403,10 +400,10 @@ if (body.category_id !== undefined) {
           },
           selected_category_id: updated.category_id,
           suggested_category_id,
-        });
+        }).catch(() => { feedbackSaved = false; });
       }
 
-      return json(200, { ok: true, entry: serializeEntry(updated) });
+      return json(200, { ok: true, feedbackSaved, entry: serializeEntry(updated) });
     } catch (err: any) {
       console.error("entryUpdate error:", err);
       return json(500, { ok: false, error: "Internal Server Error" });

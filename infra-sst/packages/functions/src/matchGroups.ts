@@ -463,11 +463,11 @@ async function buildRevertPreview(prisma: any, args: {
 
   const closedPeriodRows = months.size
     ? await prisma.closedPeriod.findMany({
-        where: { business_id: args.businessId, month: { in: Array.from(months) } },
+        where: { business_id: args.businessId, month: { gte: Array.from(months).sort()[0] } },
         select: { month: true },
       })
     : [];
-  const closedMonths = new Set<string>(closedPeriodRows.map((row: any) => String(row?.month ?? "").trim()).filter(Boolean));
+  const closedMonths = new Set(Array.from(months).filter(m => closedPeriodRows.some((row: any) => row.month >= m)));
 
   const matchedBankIdByEntryId = new Map<string, string | null>();
   const primaryBankId = bankIds.length === 1 ? bankIds[0] : null;

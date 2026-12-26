@@ -205,7 +205,7 @@ function BusinessCloseWorkspace({ businessId, businessesQ, focus }: {
               )}
             </div>
             <div className="mt-1 text-xs text-bb-text-muted">
-              Any mutation with an effective date on or before this date is blocked.
+              Ledger entries and category changes are locked through this date. Reopen the latest period first.
             </div>
           </div>
 
@@ -268,7 +268,7 @@ function BusinessCloseWorkspace({ businessId, businessesQ, focus }: {
                 You are about to reopen{" "}
                 <span className="font-medium tabular-nums text-bb-text">{reopenMonth || "—"}</span>.
               </p>
-              <p>Reopening restores the ability to modify entries in that month. This action is restricted to OWNER.</p>
+              <p>{rows[1]?.month ? "Entries after " + rows[1].month + " will become editable." : "This removes the last closing boundary. All earlier months will become editable."} Only the owner can reopen.</p>
             </div>
           </AppDialog>
 
@@ -306,7 +306,7 @@ function BusinessCloseWorkspace({ businessId, businessesQ, focus }: {
                       <Button
                         variant="outline"
                         className="h-7 px-3 text-xs"
-                        disabled={!canReopen || loading || !r?.month}
+                        disabled={!canReopen || loading || !r?.month || r.month !== rows[0]?.month}
                         title={!canReopen ? "Only OWNER can reopen" : "Reopen month"}
                         onClick={() => {
                           setReopenMonth(String(r.month ?? ""));

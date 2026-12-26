@@ -292,7 +292,7 @@ describe("AP unapply-and-delete closed period safety", () => {
       select: { id: true, vendor_id: true, date: true },
     });
     expect(prisma.closedPeriod.findFirst).toHaveBeenCalledWith({
-      where: { business_id: businessId, month: "2026-04" },
+      where: { business_id: businessId, month: { gte: "2026-04" } },
       select: { id: true },
     });
     expect(prisma.billPaymentApplication.findMany).not.toHaveBeenCalled();
@@ -367,7 +367,7 @@ describe("AP apply closed period safety", () => {
       select: { id: true, account_id: true, amount_cents: true, vendor_id: true, date: true },
     });
     expect(prisma.closedPeriod.findFirst).toHaveBeenCalledWith({
-      where: { business_id: businessId, month: "2026-04" },
+      where: { business_id: businessId, month: { gte: "2026-04" } },
       select: { id: true },
     });
     expect(prisma.bill.findMany).not.toHaveBeenCalled();

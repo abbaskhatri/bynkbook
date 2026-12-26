@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { loadEntriesForQuery, type EntryList } from "@/lib/api/entries";
-import { keepScopedData } from "./keepScopedData";
 import { FINANCIAL_STALE_TIME } from "./financialFreshness";
 
 export function useEntries(params: {
@@ -38,8 +37,7 @@ export function useEntries(params: {
     refetchOnWindowFocus: false,
     refetchOnReconnect: true,
 
-    // Keep last-good rows visible while a background refresh resolves.
-    placeholderData: keepScopedData({ 1: businessId, 2: accountId }),
+    // The same key retains its cached rows during refresh. Never display a previous filter.
   });
   const loadedPages = query.data?.meta?.loadedPages ?? 1;
   const hasMore = query.data?.meta?.hasMore;

@@ -101,3 +101,9 @@ jobs:
       - name: Run backend regression tests
         working-directory: infra-sst/packages/functions
         run: npm exec vitest -- run
+
+      - name: Verify database recovery and concurrent writes
+        working-directory: infra-sst
+        run: |
+          docker pull postgres:16
+          node scripts/recovery-drill.mjs

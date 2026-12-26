@@ -63,16 +63,6 @@ function todayYmd() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function daysBetween(from: string, to: string) {
-  const fromYmd = ymd(from);
-  const toYmd = ymd(to);
-  if (!fromYmd || !toYmd) return null;
-  const fromMs = Date.parse(`${fromYmd}T00:00:00Z`);
-  const toMs = Date.parse(`${toYmd}T00:00:00Z`);
-  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs)) return null;
-  return Math.round((toMs - fromMs) / 86_400_000);
-}
-
 function bankDate(bank: any) {
   return ymd(bank?.posted_date ?? bank?.postedDate);
 }
@@ -315,9 +305,26 @@ function sameDirection(a: unknown, b: unknown) {
   return (left < 0n && right < 0n) || (left > 0n && right > 0n);
 }
 
-function withinMultiWindow(entry: any, bank: any) {
-  const diff = daysBetween(entryDate(entry), bankDate(bank));
-  return diff !== null && Math.abs(diff) <= MULTI_MATCH_WINDOW_DAYS;
+// Index once, preserving the same UTC day window in both directions.
+function byPostingDay(rows: any[], date: (row: any) => string) {
+  const byDay = new Map<number, any[]>();
+  for (const row of rows) {
+    const day = Date.parse(date(row)) / 86_400_000;
+    if (!Number.isFinite(day)) continue;
+    const bucket = byDay.get(day) ?? [];
+    bucket.push(row);
+    byDay.set(day, bucket);
+  }
+  return (anchor: string) => {
+    const day = Date.parse(anchor) / 86_400_000;
+    const near: any[] = [];
+    if (!Number.isFinite(day)) return near;
+    for (let offset = -MULTI_MATCH_WINDOW_DAYS; offset <= MULTI_MATCH_WINDOW_DAYS; offset++) {
+      const bucket = byDay.get(day + offset);
+      if (bucket) for (const row of bucket) near.push(row);
+    }
+    return near;
+  };
 }
 
 function exactSubset<T>(rows: Array<{ row: T; amount: bigint }>, target: bigint): T[] | null {
@@ -330,7 +337,9 @@ function exactSubset<T>(rows: Array<{ row: T; amount: bigint }>, target: bigint)
       found = [...picked];
       return;
     }
-    if (index >= rows.length) return;
+    if (index >= rows.length || picked.length === MAX_MULTI_ITEMS) return;
+    // Candidates are positive, largest first. Prune branches that cannot reach the target.
+    if (sum + rows[index].amount * BigInt(MAX_MULTI_ITEMS - picked.length) < target) return;
 
     picked.push(rows[index].row);
     visit(index + 1, sum + rows[index].amount);
@@ -365,15 +374,16 @@ export function buildReconcileSuggestions(args: {
   const usedBankIds = new Set(suggestions.flatMap((suggestion) => suggestion.bankTxnIds));
   const usedEntryIds = new Set(suggestions.flatMap((suggestion) => suggestion.entryIds));
 
+  const nearbyEntries = byPostingDay(entries, entryDate);
+  const nearbyBanks = byPostingDay(banks, bankDate);
   for (const bank of banks) {
     const bankId = recordId(bank);
     if (usedBankIds.has(bankId)) continue;
     const bankAmount = toBigIntSafe(bank?.amount_cents);
     const target = absBig(bankAmount);
-    const candidates = entries
+    const candidates = nearbyEntries(bankDate(bank))
       .filter((entry) => !usedEntryIds.has(recordId(entry)))
       .filter((entry) => sameDirection(bankAmount, entry?.amount_cents))
-      .filter((entry) => withinMultiWindow(entry, bank))
       .map((entry) => ({ row: entry, amount: absBig(toBigIntSafe(entry?.amount_cents)) }))
       .filter((candidate) => candidate.amount > 0n)
       .sort((a, b) => a.amount === b.amount
@@ -408,10 +418,9 @@ export function buildReconcileSuggestions(args: {
     if (usedEntryIds.has(entryId)) continue;
     const entryAmount = toBigIntSafe(entry?.amount_cents);
     const target = absBig(entryAmount);
-    const candidates = banks
+    const candidates = nearbyBanks(entryDate(entry))
       .filter((bank) => !usedBankIds.has(recordId(bank)))
       .filter((bank) => sameDirection(entryAmount, bank?.amount_cents))
-      .filter((bank) => withinMultiWindow(entry, bank))
       .map((bank) => ({ row: bank, amount: absBig(toBigIntSafe(bank?.amount_cents)) }))
       .filter((candidate) => candidate.amount > 0n)
       .sort((a, b) => a.amount === b.amount

@@ -311,3 +311,14 @@ describe("cash flow period boundaries", () => {
     }
   });
 });
+
+test.each(["payees","categories"])("includes every group beyond legacy limits for %s", async report => {
+  const {handler, prisma} = await loadHandler();
+  const groups = Array.from({length: 550}, (_, i) => ({
+    category_id: "category-" + i, payee: "label-" + i, _sum: {amount_cents: 100n}, _count: {_all: 1},
+  }));
+  prisma.entry.groupBy.mockImplementationOnce(async args => groups.slice(0, args.take) as any);
+  const res = await handler(reportsEvent("/reports/" + report));
+  expect(res.statusCode).toBe(200);
+  expect(JSON.parse(res.body).rows.filter((row: any) => row.count === 1)).toHaveLength(550);
+});

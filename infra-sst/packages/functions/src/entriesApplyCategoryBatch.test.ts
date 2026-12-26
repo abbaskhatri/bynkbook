@@ -37,6 +37,7 @@ async function loadHandler(args: {
       findMany: vi.fn(async () => [
         {
           id: entryId,
+          updated_at: new Date("2026-01-01"),
           date: new Date("2026-04-01T00:00:00.000Z"),
           payee: "Acme Supplies",
           memo: "Office",
@@ -45,9 +46,10 @@ async function loadHandler(args: {
           category_id: null,
         },
       ]),
-      update: vi.fn(async () => ({})),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     closedPeriod: {
+      findFirst: vi.fn(async () => args.closedMonths?.length ? { month: [...args.closedMonths].sort().pop() } : null),
       findMany: vi.fn(async (query: any) => {
         const months = query?.where?.month?.in ?? [];
         return (args.closedMonths ?? [])
@@ -114,7 +116,7 @@ describe("apply-category-batch category safety", () => {
     expect(res.statusCode).toBe(200);
     expect(body.applied).toBe(1);
     expect(body.blocked).toBe(0);
-    expect(prisma.entry.update).toHaveBeenCalledOnce();
+    expect(prisma.entry.updateMany).toHaveBeenCalledOnce();
   });
 
   test("applies STRONG_SUGGESTION 85 top suggestion", async () => {
@@ -130,7 +132,7 @@ describe("apply-category-batch category safety", () => {
     expect(res.statusCode).toBe(200);
     expect(body.applied).toBe(1);
     expect(body.blocked).toBe(0);
-    expect(prisma.entry.update).toHaveBeenCalledOnce();
+    expect(prisma.entry.updateMany).toHaveBeenCalledOnce();
   });
 
   test("rejects ALTERNATE suggestions", async () => {
@@ -146,7 +148,7 @@ describe("apply-category-batch category safety", () => {
     expect(body.applied).toBe(0);
     expect(body.blocked).toBe(1);
     expect(body.results[0]).toMatchObject({ ok: false, code: "UNSAFE_SUGGESTION" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("rejects confidence below 85", async () => {
@@ -161,7 +163,7 @@ describe("apply-category-batch category safety", () => {
 
     expect(body.applied).toBe(0);
     expect(body.results[0]).toMatchObject({ ok: false, code: "UNSAFE_SUGGESTION" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("rejects warning or review-required top suggestions", async () => {
@@ -184,7 +186,7 @@ describe("apply-category-batch category safety", () => {
 
     expect(body.applied).toBe(0);
     expect(body.results[0]).toMatchObject({ ok: false, code: "UNSAFE_SUGGESTION" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("rejects protected or review-only top suggestions", async () => {
@@ -213,7 +215,7 @@ describe("apply-category-batch category safety", () => {
 
       expect(body.applied).toBe(0);
       expect(body.results[0]).toMatchObject({ ok: false, code: "UNSAFE_SUGGESTION" });
-      expect(prisma.entry.update).not.toHaveBeenCalled();
+      expect(prisma.entry.updateMany).not.toHaveBeenCalled();
     }
   });
 
@@ -229,7 +231,7 @@ describe("apply-category-batch category safety", () => {
 
     expect(body.applied).toBe(0);
     expect(body.results[0]).toMatchObject({ ok: false, code: "UNSAFE_SUGGESTION" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("rejects risky payment language even without explicit warning", async () => {
@@ -251,7 +253,7 @@ describe("apply-category-batch category safety", () => {
 
     expect(body.applied).toBe(0);
     expect(body.results[0]).toMatchObject({ ok: false, code: "UNSAFE_SUGGESTION" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("rejects requested category that does not match the current top suggestion", async () => {
@@ -267,7 +269,7 @@ describe("apply-category-batch category safety", () => {
 
     expect(body.applied).toBe(0);
     expect(body.results[0]).toMatchObject({ ok: false, code: "SUGGESTION_MISMATCH" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("rejects missing current suggestion", async () => {
@@ -280,7 +282,7 @@ describe("apply-category-batch category safety", () => {
 
     expect(body.applied).toBe(0);
     expect(body.results[0]).toMatchObject({ ok: false, code: "SUGGESTION_UNAVAILABLE" });
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
   });
 
   test("applies explicit manual category selections without requiring a current suggestion", async () => {
@@ -297,24 +299,28 @@ describe("apply-category-batch category safety", () => {
     expect(body.applied).toBe(1);
     expect(body.blocked).toBe(0);
     expect(body.blockedByCode).toEqual({});
-    expect(prisma.entry.update).toHaveBeenCalledOnce();
+    expect(prisma.entry.updateMany).toHaveBeenCalledOnce();
     expect(computeCategorySuggestionsForItems).not.toHaveBeenCalled();
   });
 
-  test("applies category updates even when the entry month is closed", async () => {
+  test.each(["2026-04", "2026-06"])("blocks categorization through %s", async month => {
     const { handler, prisma, request } = await loadHandler({
-      body: { items: [{ entryId, category_id: safeCatId }] },
-      closedMonths: ["2026-04"],
+      body: { items: [{ entryId, category_id: safeCatId }] }, closedMonths: [month],
     });
+    expect(JSON.parse((await handler(request)).body).blockedByCode).toEqual({ CLOSED_PERIOD: 1 });
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
+  });
 
-    const res = await handler(request);
-    const body = JSON.parse(res.body);
+  test("does not overwrite a concurrent change", async () => {
+    const { handler, prisma, request } = await loadHandler({ body: { items: [{ entryId, category_id: safeCatId }] } });
+    prisma.entry.updateMany.mockResolvedValueOnce({ count: 0 });
+    expect(JSON.parse((await handler(request)).body).blockedByCode).toEqual({ ENTRY_CHANGED: 1 });
+  });
 
-    expect(body.applied).toBe(1);
-    expect(body.blocked).toBe(0);
-    expect(body.blockedByCode).toEqual({});
-    expect(body.results[0]).toMatchObject({ ok: true });
-    expect(prisma.entry.update).toHaveBeenCalledOnce();
+  test("a failed learning write leaves a saved category successful", async () => {
+    const { handler, request } = await loadHandler({ body: { items: [{ entryId, category_id: safeCatId }] } });
+    vi.mocked((await import("./lib/categoryMemoryWriteback")).writeCategoryMemoryFeedback).mockRejectedValueOnce(new Error("offline"));
+    expect(JSON.parse((await handler(request)).body).results[0]).toMatchObject({ ok: true, feedbackSaved: false });
   });
 
   test("permission behavior is unchanged", async () => {
@@ -328,7 +334,7 @@ describe("apply-category-batch category safety", () => {
     const res = await handler(request);
 
     expect(res.statusCode).toBe(403);
-    expect(prisma.entry.update).not.toHaveBeenCalled();
+    expect(prisma.entry.updateMany).not.toHaveBeenCalled();
     expect(computeCategorySuggestionsForItems).not.toHaveBeenCalled();
   });
 });

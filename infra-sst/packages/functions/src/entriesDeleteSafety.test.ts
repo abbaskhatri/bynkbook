@@ -280,7 +280,7 @@ async function loadHandlers(options: {
     closedPeriod: {
       findFirst: vi.fn(async (args: any) => {
         const months = options.closedMonths ?? [];
-        const month = String(args?.where?.month ?? "");
+        const month = months.find(m => m >= args.where.month.gte) ?? "";
         return months.includes(month) ? { id: "closed-1", month } : null;
       }),
     },

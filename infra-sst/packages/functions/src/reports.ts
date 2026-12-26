@@ -177,7 +177,6 @@ export async function handler(event: any) {
       _sum: { amount_cents: true },
       _count: { _all: true },
       orderBy: [{ _sum: { amount_cents: "desc" } }],
-      take: 250,
     });
 
     return json(200, {
@@ -323,7 +322,6 @@ export async function handler(event: any) {
       _sum: { amount_cents: true },
       _count: { _all: true },
       orderBy: [{ _sum: { amount_cents: "desc" } }],
-      take: 500,
     });
 
     const catIds = grouped
