@@ -453,11 +453,16 @@ export default function ChecksPageClient() {
             <div className="min-w-[150px] flex-1 space-y-2 text-xs leading-5 text-bb-text-muted">
               <strong className="text-bb-text">Deluxe SSLT104 · US Letter</strong>
               <ul><li>Top check · 3½ in</li><li>Payee voucher · 3½ in</li><li>Record voucher · 4 in</li></ul>
-              <p>Print on plain paper at 100% with margins, headers and footers off. Measure the 1-inch line and hold the page against your stock. The dashed lines should meet both perforations.</p>
+              <p>Start at zero with this revised layout. Print on plain US Letter at 100% (actual size), with margins set to None and headers and footers off.</p>
+              <p>Measure the 1-inch line, then hold the sheet against your stock. Check both perforations, the date below the logo, the amount clear of the right edge and the memo beside its label.</p>
               <p>The sample uses no check number and creates no payment.</p>
             </div>
           </div>
-          {!validOffsets ? <p role="alert" className="text-sm text-red-700">Enter whole numbers between −500 and 500.</p> : null}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-bb-text-muted">Offsets move every field together. Use them only for a consistent printer shift.</span>
+            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { setSetupX("0"); setSetupY("0"); }}>Reset offsets to zero</Button>
+          </div>
+          {!validOffsets ? <p role="alert" className="text-sm text-red-700">Enter whole numbers between -500 and 500.</p> : null}
           <Button type="button" variant="outline" disabled={!validOffsets} className="w-full" onClick={printAlignmentTest}><Printer className="h-4 w-4" /> Print plain-paper alignment test</Button>
           <DialogSection title="Fine-tune alignment (optional)"><div className="grid grid-cols-2 gap-3"><div><label className={labelClass}>Move right / left</label><Input className={fieldClass} type="number" min={-500} max={500} value={setupX} onChange={(event) => setSetupX(event.target.value)} /><p className="mt-1 text-[11px] text-bb-text-muted">Positive moves right</p></div><div><label className={labelClass}>Move down / up</label><Input className={fieldClass} type="number" min={-500} max={500} value={setupY} onChange={(event) => setSetupY(event.target.value)} /><p className="mt-1 text-[11px] text-bb-text-muted">Positive moves down</p></div></div><p className="mt-2 text-xs text-bb-text-muted">Values are thousandths of an inch. Start at 0 and adjust only after a plain-paper test.</p></DialogSection>
         </div>

@@ -100,13 +100,15 @@ export function buildSslt104Html(args: {
     .sheet { position: relative; width: 8.5in; height: 11in; overflow: hidden; }
     .fields { transform: translate(${x}in, ${y}in); }
     .check { position: relative; height: 3.5in; font-size: 11pt; }
-    .date { position: absolute; top: .55in; left: 6.43in; width: 1.25in; text-align: center; }
-    .payee { position: absolute; top: 1.27in; left: .72in; width: 5.75in; white-space: nowrap; overflow: hidden; }
-    .amount { white-space: nowrap; position: absolute; top: 1.24in; left: 6.85in; width: 1.22in; text-align: right; font-weight: 700; font-size: 10pt; }
-    .words { position: absolute; top: 1.72in; left: .55in; width: 7.15in; font-size: 10.5pt; white-space: nowrap; overflow: hidden; }
-    .address { height: .8in; position: absolute; top: 2.02in; left: .86in; width: 4.8in; white-space: pre-line; font-size: 9pt; line-height: 1.2; }
-    .memo { position: absolute; top: 2.88in; left: .72in; width: 3.2in; font-size: 9.5pt; white-space: nowrap; overflow: hidden; }
-    .voucher { height: 3.5in; padding: .32in .48in .18in; overflow: hidden; font-size: 8.5pt; }
+    /* Positions relative to the stock, before any printer feed correction. */
+    .check > div { position: absolute; line-height: 1.2; white-space: nowrap; }
+    .date { top: .68in; left: 6.62in; width: 1.25in; text-align: center; }
+    .payee { top: 1.28in; left: 1.06in; width: 5.45in; }
+    .amount { top: 1.29in; left: 6.91in; width: 1.04in; text-align: right; font-weight: 700; font-size: 10pt; }
+    .words { top: 1.65in; left: .76in; width: 6.62in; font-size: 10.5pt; }
+    .check .address { top: 1.98in; left: 1.1in; width: 4.8in; height: .61in; white-space: pre-line; font-size: 9pt; }
+    .memo { top: 2.67in; left: .94in; width: 3.2in; font-size: 9.5pt; }
+    .voucher { height: 3.5in; padding: .36in .55in .18in; overflow: hidden; font-size: 8.5pt; }
     .voucher.record { height: 4in; }
     .voucher header { display: flex; align-items: flex-start; justify-content: space-between; padding-bottom: .12in; border-bottom: 1px solid #9ca3af; }
     .voucher header div:first-child { display: flex; flex-direction: column; gap: 3px; }
@@ -125,7 +127,7 @@ export function buildSslt104Html(args: {
     .calibration .line { position: absolute; left: .25in; right: .25in; border-top: 1px dashed #111; }
     .calibration .line.one { top: 3.5in; } .calibration .line.two { top: 7in; }
     .calibration .label { position: absolute; top: .27in; left: .35in; font-size: 9pt; font-weight: bold; }
-    .calibration .inch { position: absolute; left: .4in; bottom: .4in; width: 1in; border: 1pt solid; border-bottom: none; text-align: center; font-size: 8pt; padding-top: .04in; }
+    .calibration .inch { position: absolute; left: .4in; bottom: .85in; width: 1in; border: 1pt solid; border-bottom: none; text-align: center; font-size: 8pt; padding-top: .04in; }
     @media screen { body { margin: 0 auto; } }
     @media print { .screen-only { display: none !important; } }
   </style></head><body><main class="sheet">
