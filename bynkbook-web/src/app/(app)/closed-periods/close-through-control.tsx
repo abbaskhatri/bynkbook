@@ -269,13 +269,14 @@ export function CloseThroughControl({
           </div>
 
           <div className="text-xs text-bb-text-muted">
-            Effective range:{" "}
+            Preview range:{" "}
             <span className="font-medium tabular-nums">{effective.from}</span> →{" "}
             <span className="font-medium tabular-nums">{effective.to}</span>
             {"  "}•{"  "}Today: <span className="font-medium tabular-nums">{todayYmd}</span>
           </div>
 
-          {rangeInvalid ? (
+          <p className="text-xs text-bb-text-muted">Closing locks all ledger history through {effective.to ? monthEndYmd(effective.to.slice(0, 7)) : "the selected month"}, including dates outside this preview. Review the full period before closing.</p>
+      {rangeInvalid ? (
             <div className="text-[11px] text-bb-status-warning-fg">
               <span className="font-semibold">The start date must be on or before the end date.</span>
             </div>

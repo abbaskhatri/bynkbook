@@ -84,8 +84,11 @@ function clampVendorsSummaryLimit(raw: any) {
   return Math.max(1, Math.min(500, safe || 500));
 }
 
-function isUuid(v: string) {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(v || "").trim());
+function isUuid(v: string, allowOperationId = false) {
+  const id = String(v || "").trim();
+  // Ledger writes with a retry key use a deterministic UUIDv8.
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-58][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+    && (allowOperationId || id[14] !== "8");
 }
 
 export function deriveBillStatus(args: { isVoid: boolean; amount: bigint; applied: bigint }) {
@@ -286,7 +289,7 @@ export async function handler(event: any) {
   }
   if (path.includes("/accounts/") && path.includes("/entries/") && path.includes("/ap/")) {
     if (!acct || !isUuid(acct)) return json(400, { ok: false, error: "Invalid accountId" });
-    if (!ent || !isUuid(ent)) return json(400, { ok: false, error: "Invalid entryId" });
+    if (!ent || !isUuid(ent, true)) return json(400, { ok: false, error: "Invalid entryId" });
   }
 
   const myRole = await requireRole(prisma, biz, sub);

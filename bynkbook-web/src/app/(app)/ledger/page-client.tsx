@@ -1,4 +1,6 @@
 "use client";
+import { CheckCopyButton } from "@/components/app/check-copy";
+import type { EntryList } from "@/lib/api/entries";
 
 /**
  * ================================
@@ -22,6 +24,7 @@ import dynamic from "next/dynamic";
 const MobileEntryDialog = dynamic(() => import("@/components/ledger/mobile-entry-dialog"), { ssr: false });
 import { downloadCsv, slugifyFilenamePart } from "@/lib/csv";
 import { useRouter, useSearchParams } from "next/navigation";
+import { queueStatus, runLimited } from "@/lib/ledger/workQueue";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useIdleReady } from "@/lib/useIdleReady";
@@ -184,6 +187,7 @@ function ClosePeriodDialog(props: any) {
 }
 
 type EditDraft = {
+  expectedUpdatedAt?: string;
   date: string;
   ref: string;
   payee: string;
@@ -534,6 +538,12 @@ function AccountLedger() {
   const [filterFrom, setFilterFrom] = useState<string>("");
   const [filterTo, setFilterTo] = useState<string>("");
 
+  // A component-local preset never persists search strings or amounts to device storage.
+  const presetScope = JSON.stringify([selectedBusinessId, selectedAccountId]);
+  const [savedFilter, setSavedFilter] = useState<{
+    scope: string; type: typeof filterType; method: string; category: string; view: LedgerViewMode;
+  } | null>(null);
+
   // Advanced section visibility (UI-only)
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
@@ -616,7 +626,7 @@ function AccountLedger() {
       if (!id || id === "opening_balance" || id.startsWith("temp_")) continue;
       ids.add(id);
     }
-    return Array.from(ids).sort();
+    return Array.from(ids);
   }, [entriesQ.data]);
 
   const issueEntryIdsSignature = useMemo(() => issueEntryIds.join(","), [issueEntryIds]);
@@ -651,7 +661,7 @@ function AccountLedger() {
   // and merge to stay correct for accounts with many entries.
   const matchPlacementQ = useQuery({
     queryKey: ["matchPlacement", selectedBusinessId, selectedAccountId, issueEntryIdsSignature],
-    enabled: !!selectedBusinessId && !!selectedAccountId && issueEntryIds.length > 0,
+    enabled: !serverUnmatchedOnly && !!selectedBusinessId && !!selectedAccountId && issueEntryIds.length > 0,
     staleTime: 15_000,
     placeholderData: (prev, previousQuery) =>
       previousQuery?.queryKey[1] === selectedBusinessId && previousQuery.queryKey[2] === selectedAccountId ? prev : undefined,
@@ -672,12 +682,14 @@ function AccountLedger() {
   // balanced (bank sum == entry sum), so there is no partial-match concept.
   const matchedEntryIdSet = useMemo(() => {
     const s = new Set<string>();
+    // The unmatched endpoint already excludes every active link. Ignore any cached placement.
+    if (serverUnmatchedOnly) return s;
     for (const link of (matchPlacementQ.data as any)?.activeEntryLinks ?? []) {
       const id = String(link?.entry_id ?? "");
       if (id) s.add(id);
     }
     return s;
-  }, [matchPlacementQ.data]);
+  }, [matchPlacementQ.data, serverUnmatchedOnly]);
 
   // The placement-summary endpoint does not carry per-entry adjustment flags
   // (and the previous GET /match-groups select didn't either, so this was
@@ -706,6 +718,7 @@ function AccountLedger() {
       if (!selectedBusinessId || !selectedAccountId) return { ok: true as const, issues: [] as EntryIssueRow[] };
       if (issueEntryIds.length === 0) return { ok: true as const, issues: [] as EntryIssueRow[] };
       return listAccountIssuesForEntryIds({
+        cache: qc,
         businessId: selectedBusinessId,
         accountId: selectedAccountId,
         status: "OPEN",
@@ -1393,10 +1406,10 @@ function AccountLedger() {
   useEffect(() => {
     if (!serverUnmatchedOnly) return;
     if (!hasMoreOnServer) return;
-    if (entriesQ.isFetching) return;
+    if (entriesQ.isFetching || entriesQ.isError) return;
     if (loadedPageCount >= 20) return;
     setLoadedPageCount((n) => n + 1);
-  }, [serverUnmatchedOnly, hasMoreOnServer, entriesQ.isFetching, loadedPageCount]);
+  }, [serverUnmatchedOnly, hasMoreOnServer, entriesQ.isFetching, entriesQ.isError, loadedPageCount]);
 
   const canNext = endIdx < displayRowsAll.length;
   const canPrev = page > 1;
@@ -1461,6 +1474,12 @@ function AccountLedger() {
   // Bulk actions (Ledger): bulk soft delete only
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!bulkMsg) return;
+    const timer = window.setTimeout(() => setBulkMsg(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [bulkMsg]);
+
   function clearSelection() {
     setSelectedIds({});
     setBulkMsg(null);
@@ -1477,23 +1496,23 @@ function AccountLedger() {
       const transferIds = new Set<string>();
       for (const id of entryIds) {
         const e = byId.get(id);
-        if (!e) continue;
+        if (!e) throw new Error("Selection changed. Refresh the ledger before deleting.");
         if ((e.type || "").toUpperCase() === "TRANSFER" && e.transfer_id) transferIds.add(e.transfer_id);
       }
 
       for (const tid of transferIds) {
         const legs = cached.filter((e) => e.transfer_id === tid && (e.type || "").toUpperCase() === "TRANSFER");
         const selectedLegs = legs.filter((e) => entryIds.includes(e.id));
-        if (legs.length > 0 && selectedLegs.length !== legs.length) {
+        if (legs.length !== 2 || selectedLegs.length !== 2) {
           throw new Error("Cannot bulk delete a transfer unless both legs are selected.");
         }
       }
 
-      const tasks: Promise<any>[] = [];
+      const tasks: Array<() => Promise<unknown>> = [];
 
       // One call per transfer_id
       for (const tid of transferIds) {
-        tasks.push(deleteTransfer({ businessId: selectedBusinessId, scopeAccountId: selectedAccountId, transferId: tid }));
+        tasks.push(() => deleteTransfer({ businessId: selectedBusinessId, scopeAccountId: selectedAccountId, transferId: tid }));
       }
 
       // Non-transfer entries: normal soft delete
@@ -1501,44 +1520,23 @@ function AccountLedger() {
         const e = byId.get(id);
         const isTransfer = !!e && (e.type || "").toUpperCase() === "TRANSFER" && !!e.transfer_id;
         if (isTransfer) continue;
-        tasks.push(deleteEntry({ businessId: selectedBusinessId, accountId: selectedAccountId, entryId: id }));
+        tasks.push(() => deleteEntry({ businessId: selectedBusinessId, accountId: selectedAccountId, entryId: id }));
       }
 
-      const results = await Promise.allSettled(tasks);
-      const matchedDeleteFailure = results.find(
-        (r): r is PromiseRejectedResult =>
-          r.status === "rejected" && r.reason?.code === "ENTRY_MATCHED_REQUIRES_UNMATCH"
-      );
-      if (matchedDeleteFailure) throw matchedDeleteFailure.reason;
-
+      const results = await runLimited(tasks);
+      // Each deletion commits independently. Refresh even on partial success.
       const failed = results.filter((r) => r.status === "rejected").length;
-      return { failed, total: tasks.length };
+      return { failed, total: tasks.length, business: selectedBusinessId, account: selectedAccountId };
     },
-    onMutate: async (entryIds) => {
-      setErr(null);
-      setBulkMsg(null);
-      await qc.cancelQueries({ queryKey: entriesKey });
-      const prev = (qc.getQueryData(entriesKey) as Entry[] | undefined) ?? [];
-      // optimistic: hide by marking deleted_at
-      const nowIso = new Date().toISOString();
-      qc.setQueryData(
-        entriesKey,
-        prev.map((e) => (entryIds.includes(e.id) ? { ...e, deleted_at: nowIso } : e))
-      );
-      return { prev };
-    },
-    onError: (e: any, _ids: any, ctx: any) => {
-      if (ctx?.prev) qc.setQueryData(entriesKey, ctx.prev);
-      const msg = appErrorMessageOrNull(e) ?? e?.message ?? "Bulk delete failed";
-      setMutErr(msg);
-      setMutErrIsClosed(isClosedPeriodError(e, msg));
-    },
-    onSuccess: (res) => {
-      if (res.failed > 0) setBulkMsg(`Deleted with ${res.failed} failures`);
-      else setBulkMsg("Deleted");
-      scheduleEntriesRefresh(selectedBusinessId, selectedAccountId, "bulkDelete");
+    onError: (error) => setMutErr(appErrorMessageOrNull(error) ?? "Could not delete entries."),
+    onSuccess: async (res) => {
+      await Promise.all(["entries", "entryIssues", "ledgerSummary"].map(key =>
+        qc.invalidateQueries({ queryKey: [key, res.business, res.account] })));
+      if (res.business !== selectedBusinessIdRef.current || res.account !== selectedAccountIdRef.current) return;
       clearSelection();
-      setTimeout(() => setBulkMsg(null), 1800);
+      setMutErrIsClosed(false);
+      setMutErr(res.failed ? res.failed + " of " + res.total + " deletions failed. Review the refreshed list before retrying." : null);
+      if (!res.failed) setBulkMsg("Deleted");
     },
   });
 
@@ -1985,8 +1983,18 @@ function AccountLedger() {
       if (target.closest(`[data-rowmenu="${menuOpenId}"]`)) return;
       setMenuOpenId(null);
     };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const trigger = document.querySelector<HTMLButtonElement>(`[data-rowmenu="${menuOpenId}"] button[aria-expanded]`);
+      setMenuOpenId(null);
+      trigger?.focus();
+    };
+    document.addEventListener("keydown", closeOnEscape);
     document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("mousedown", handler);
+    };
   }, [menuOpenId]);
 
   // Mutations (keep working behavior)
@@ -2007,6 +2015,7 @@ function AccountLedger() {
       if (vars.type === "TRANSFER") {
         if (!vars.toAccountId) throw new Error("To account is required");
         return createTransfer({
+        operationId: vars.operationId,
           businessId: selectedBusinessId,
           fromAccountId: selectedAccountId,
           input: {
@@ -2024,6 +2033,7 @@ function AccountLedger() {
       // ADJUSTMENT: keep sign exactly as user typed
       if (vars.type === "ADJUSTMENT") {
         return createEntry({
+        operationId: vars.operationId,
           businessId: selectedBusinessId,
           accountId: selectedAccountId,
           input: {
@@ -2045,6 +2055,7 @@ function AccountLedger() {
       const signed = backendType === "EXPENSE" ? -Math.abs(centsRaw) : Math.abs(centsRaw);
 
       return createEntry({
+        operationId: vars.operationId,
         businessId: selectedBusinessId,
         accountId: selectedAccountId,
         input: {
@@ -2111,7 +2122,7 @@ function AccountLedger() {
 
       // NOTE: Intentionally avoid sorting here to reduce onMutate CPU spikes.
       // Display ordering is handled by existing memoized sorting logic.
-      qc.setQueryData(entriesKey, [optimistic, ...previous]);
+      qc.setQueryData(entriesKey, Object.assign([optimistic, ...previous], { meta: (previous as EntryList).meta }));
 
       // reset add-row
       setDraftRef("");
@@ -2131,7 +2142,7 @@ function AccountLedger() {
       const t1 = performance.now();
       perfLog(`${mark} onMutate end (optimistic applied) in ${(t1 - t0).toFixed(1)}ms`);
 
-      return { previous, __perf: { t0, mark } };
+      return { key: entriesKey, previous, __perf: { t0, mark } };
     },
 
     onError: (e: any, vars: any, ctx: any) => {
@@ -2140,7 +2151,9 @@ function AccountLedger() {
       const tErr = performance.now();
       perfLog(`${mark} server error after ${(tErr - t0).toFixed(1)}ms`, e);
 
-      if (ctx?.previous) qc.setQueryData(entriesKey, ctx.previous);
+      qc.setQueryData<EntryList>(ctx?.key ?? entriesKey, rows =>
+        rows && Object.assign(rows.filter(row => row.id !== vars.tempId), {meta: rows.meta}));
+      void qc.invalidateQueries({queryKey: ctx?.key ?? entriesKey});
       const msg = appErrorMessageOrNull(e) ?? e?.message ?? "Create failed";
       setMutErr(msg);
       setMutErrIsClosed(isClosedPeriodError(e, msg));
@@ -2223,7 +2236,7 @@ function AccountLedger() {
         updated_at: new Date().toISOString(),
       };
 
-      const next = previous.slice();
+      const next = Object.assign(previous.slice(), { meta: (previous as EntryList).meta });
       next[idx] = nextRow;
 
       // NOTE: Intentionally avoid sorting here to reduce onMutate CPU spikes.
@@ -2237,7 +2250,7 @@ function AccountLedger() {
       const t1 = performance.now();
       perfLog(`${mark} onMutate end (optimistic applied) in ${(t1 - t0).toFixed(1)}ms`);
 
-      return { previous, __perf: { t0, mark } };
+      return { previous, key: entriesKey, stamp: nextRow.updated_at, __perf: { t0, mark } };
     },
 
     onError: (e: any, vars: any, ctx: any) => {
@@ -2246,7 +2259,10 @@ function AccountLedger() {
       const tErr = performance.now();
       perfLog(`${mark} server error after ${(tErr - t0).toFixed(1)}ms`, e);
 
-      if (ctx?.previous) qc.setQueryData(entriesKey, ctx.previous);
+      const prior = ctx?.previous?.find((row: Entry) => row.id === vars.entryId);
+      if (prior && ctx?.key) qc.setQueryData<EntryList>(ctx.key, rows => rows && Object.assign(
+        rows.map(row => row.id === vars.entryId && row.updated_at === ctx.stamp ? prior : row), {meta: rows.meta}));
+      void qc.invalidateQueries({queryKey: ctx?.key ?? entriesKey});
 
       if (vars?.entryId) clearRowPending(vars.entryId);
 
@@ -2255,6 +2271,9 @@ function AccountLedger() {
       setMutErrIsClosed(isClosedPeriodError(e, msg));
     },
     onSuccess: async (_data, vars: any, ctx: any) => {
+      if (ctx?.key && _data?.updated_at) qc.setQueryData<EntryList>(ctx.key, rows => rows && Object.assign(
+        rows.map(row => row.id === vars.entryId && row.updated_at === ctx.stamp
+          ? { ...row, updated_at: _data.updated_at } : row), {meta: rows.meta}));
       setMutErr(null);
       setMutErrIsClosed(false);
 
@@ -2698,6 +2717,7 @@ function AccountLedger() {
       entryId,
       updates: {
         date: editDraft.date,
+        expected_updated_at: editDraft.expectedUpdatedAt,
         payee: editDraft.payee.trim(),
         category_id: backendType === "INCOME" || backendType === "EXPENSE" ? catId : null,
         memo: (() => {
@@ -2779,7 +2799,7 @@ function AccountLedger() {
       }
     }
 
-    await createMut.mutateAsync({
+    await createMut.mutateAsync({ operationId: crypto.randomUUID(),
       tempId: `temp_${crypto.randomUUID()}`,
       date: draftDate,
       ref: draftRef,
@@ -3166,7 +3186,22 @@ function AccountLedger() {
               More filters
             </button>
 
-            {/* Reset All */}
+            <Button variant="outline" className="h-7 px-2 text-xs"
+            title="Keep type, method, category and view while this page stays open"
+            onClick={() => setSavedFilter({ scope: presetScope, type: filterType, method: filterMethod, category: filterCategory, view: ledgerViewMode })}>
+            {savedFilter?.scope === presetScope ? "Replace preset" : "Save preset"}
+          </Button>
+          {savedFilter?.scope === presetScope && <Button variant="outline" className="h-7 px-2 text-xs"
+            title="Restore view, type, method and category. Keep current search, dates and amounts."
+            onClick={() => {
+              setFilterType(savedFilter.type);
+              setFilterMethod(savedFilter.method);
+              setFilterCategory(savedFilter.category);
+              setLedgerViewMode(savedFilter.view);
+              setPage(1);
+            }}>Apply preset</Button>}
+
+          {/* Reset All */}
             <Button
               variant="outline"
               className="h-7 px-1 text-xs font-medium shrink-0 inline-flex items-center gap-1"
@@ -3190,7 +3225,8 @@ function AccountLedger() {
             </Button>
 
             {/* Bulk actions (compact, after Reset) */}
-            {selectedCount > 0 ? (
+            {bulkMsg ? <div role="status" aria-live="polite" className="text-xs text-bb-text-muted whitespace-nowrap">{bulkMsg}</div> : null}
+          {selectedCount > 0 ? (
               <div className="ml-2 flex items-center gap-2 shrink-0">
                 <span className="text-xs text-bb-text-muted whitespace-nowrap">
                   Selected: <span className="font-medium text-bb-text">{selectedCount}</span>
@@ -3199,7 +3235,10 @@ function AccountLedger() {
                 <Button
                   variant="outline"
                   className="h-7 px-2 text-xs"
-                  onClick={() => bulkDeleteMut.mutate(selectablePageIds.filter((id) => !!selectedIds[id]))}
+                  onClick={() => {
+                    const ids = selectablePageIds.filter(id => selectedIds[id]);
+                    if (ids.length && window.confirm("Delete " + ids.length + " selected entries? Linked transfers affect both accounts.")) bulkDeleteMut.mutate(ids);
+                  }}
                   disabled={bulkDeleteMut.isPending}
                   title="Delete selected entries"
                 >
@@ -3215,7 +3254,7 @@ function AccountLedger() {
                   Clear
                 </Button>
 
-                {bulkMsg ? <div role="status" aria-live="polite" className="text-xs text-bb-text-muted whitespace-nowrap">{bulkMsg}</div> : null}
+
               </div>
             ) : null}
 
@@ -3460,6 +3499,8 @@ function AccountLedger() {
     showDeleted,
     lastScanAt,
     bulkMsg,
+    savedFilter,
+    presetScope,
   ]);
 
   const filterRight = null;
@@ -3803,6 +3844,10 @@ function AccountLedger() {
                     );
                   })()
                 ) : null}
+
+                {entryById.get(r.id)?.check_id && selectedBusinessId && (
+                  <CheckCopyButton businessId={selectedBusinessId} checkId={entryById.get(r.id)!.check_id!} label={r.payee} />
+                )}
 
                 {/* Single-line vendor indicator (persisted) */}
                 {!deletedRow && (r.vendorName || linkedVendorByEntryId[r.id]) ? (
@@ -4445,7 +4490,8 @@ function AccountLedger() {
                         variant="outline"
                         className="h-6 w-7 p-0 inline-flex items-center justify-center shrink-0"
                         title="Actions"
-                        aria-label="Row actions menu"
+                        aria-label={"Actions for " + (r.payee || "entry") + " on " + r.date}
+                        aria-expanded={menuOpen}
                         onClick={() => setMenuOpenId(menuOpen ? null : r.id)}
                       >
                         <MoreVertical className="h-4 w-4" />
@@ -4456,7 +4502,7 @@ function AccountLedger() {
                           <button
                             type="button"
                             className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-bb-table-row-hover inline-flex items-center gap-2"
-                            onMouseDown={(ev) => {
+                            onClick={(ev) => {
                               ev.preventDefault();
                               setMenuOpenId(null);
 
@@ -4467,7 +4513,8 @@ function AccountLedger() {
 
                               setEditingId(r.id);
                               setEditDraft({
-                                date: r.date,
+                                expectedUpdatedAt: entryById.get(r.id)?.updated_at ?? undefined,
+date: r.date,
                                 ref: r.ref || "",
                                 payee: r.payee,
                                 type: uiTypeFromRaw(r.rawType),
@@ -4486,7 +4533,7 @@ function AccountLedger() {
                           <button
                             type="button"
                             className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-bb-table-row-hover inline-flex items-center gap-2"
-                            onMouseDown={async (ev) => {
+                            onClick={async (ev) => {
                               ev.preventDefault();
                               setMenuOpenId(null);
 
@@ -4518,7 +4565,7 @@ function AccountLedger() {
                             <button
                               type="button"
                               className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-bb-table-row-hover inline-flex items-center gap-2"
-                              onMouseDown={(ev) => {
+                              onClick={(ev) => {
                                 ev.preventDefault();
                                 setMenuOpenId(null);
                                 router.push(
@@ -4535,7 +4582,7 @@ function AccountLedger() {
                             type="button"
                             className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-bb-table-row-hover inline-flex items-center gap-2 disabled:opacity-50"
                             disabled={(r.rawType || "").toString().toUpperCase() === "TRANSFER"}
-                            onMouseDown={(ev) => {
+                            onClick={(ev) => {
                               ev.preventDefault();
                               setMenuOpenId(null);
 
@@ -4549,7 +4596,7 @@ function AccountLedger() {
                               // semantics for recurring charges). Original date can be edited
                               // immediately because afterCreateEdit drops the new row into
                               // edit mode.
-                              createMut.mutate({
+                              createMut.mutate({ operationId: crypto.randomUUID(),
                                 tempId: `dup_${Date.now()}`,
                                 date: todayYmd(),
                                 ref: "",
@@ -4571,7 +4618,7 @@ function AccountLedger() {
                             <button
                               type="button"
                               className="w-full rounded px-2 py-1.5 text-left text-xs hover:bg-bb-table-row-hover inline-flex items-center gap-2 text-bb-status-danger-fg"
-                              onMouseDown={async (ev) => {
+                              onClick={async (ev) => {
                                 ev.preventDefault();
                                 setMenuOpenId(null);
 
@@ -4650,6 +4697,7 @@ function AccountLedger() {
   }, [
     pageRows,
     menuOpenId,
+    entryById,
     editingId,
     editDraft,
     selectedIds,
@@ -5115,13 +5163,19 @@ function AccountLedger() {
 
         {isNeedsReconcileView ? (
           <div className="inline-flex max-w-full flex-wrap items-center gap-2 rounded-md border border-bb-border bg-bb-surface-card px-3 py-1.5 text-xs text-bb-text-muted">
-            <span className="font-medium text-bb-text">Work queue view.</span>
-            <span>Running balances remain in Chronological.</span>
+            <span role="status" aria-live="polite" className="font-medium text-bb-text">
+              {queueStatus(displayRowsAll.length, entriesQ.isFetching || entriesQ.isLoading, hasMoreOnServer, entriesQ.isError)}
+            </span>
           </div>
         ) : null}
 
       </div>
 
+      {entriesQ.isError ? (
+        <div role="alert" className="flex items-center gap-2 px-3 text-sm">Ledger refresh failed. Check the latest data before making changes.
+          <Button variant="outline" size="sm" onClick={() => void entriesQ.refetch()}>Retry</Button>
+        </div>
+      ) : null}
       {!selectedBusinessId && !businessesQ.isLoading ? (
         <div className="px-3">
           <EmptyStateCard
@@ -5146,7 +5200,7 @@ function AccountLedger() {
 
       {selectedBusinessId &&
       selectedAccountId &&
-      !entriesQ.isLoading &&
+      !entriesQ.isLoading && !entriesQ.isError && !isNeedsReconcileView &&
       !isServerFiltered &&
       (entriesQ.data ?? []).filter(
         (e: any) =>
@@ -5210,7 +5264,7 @@ function AccountLedger() {
                 />
               )} />
             )}
-            {!entriesQ.isLoading && displayRowsAll.length === 0 ? (
+            {!entriesQ.isLoading && !entriesQ.isError && !isNeedsReconcileView && displayRowsAll.length === 0 ? (
               <div className="rounded-xl border border-dashed border-bb-border px-4 py-8 text-center text-sm text-bb-text-muted">
                 No ledger entries match these filters.
               </div>
@@ -5251,7 +5305,7 @@ function AccountLedger() {
                   paginationActionLabel={loadMoreNavigationNote ? "Go to older rows" : undefined}
                   onPaginationAction={loadMoreNavigationNote ? () => setPage(olderLoadedPageTarget) : undefined}
                   emphasizeNext={!!loadMoreNavigationNote}
-                  loadMoreText={hasMoreOnServer && !isNeedsReconcileView ? "Load more entries" : undefined}
+                  loadMoreText={hasMoreOnServer && (!isNeedsReconcileView || loadedPageCount >= 20) ? "Load more entries" : undefined}
                   canLoadMore={canLoadMoreEntries}
                   isLoadingMore={entriesQ.isFetching}
                   onLoadMore={() => setLoadedPageCount((n) => n + 1)}
@@ -5344,7 +5398,7 @@ function AccountLedger() {
           const cents = parseMoneyToCents(draft.amountStr);
           if (!draft.payee.trim()) throw new Error("Enter a payee.");
           if (!Number.isSafeInteger(cents) || cents === 0) throw new Error("Enter a valid, non-zero amount.");
-          await createMut.mutateAsync({ ...draft, tempId: `temp_${crypto.randomUUID()}`, ref: "", categoryId: draft.categoryId || null,
+          await createMut.mutateAsync({ operationId: crypto.randomUUID(), ...draft, tempId: `temp_${crypto.randomUUID()}`, ref: "", categoryId: draft.categoryId || null,
             categoryName: categoryNameById.get(draft.categoryId) || "", method: isCashAccountType(selectedAccount?.type) ? "CASH" : "OTHER", toAccountId: "" });
         }} /> : null}
 
@@ -5357,7 +5411,7 @@ function AccountLedger() {
             </> : <Button disabled={updateMut.isPending} onClick={() => {
               setErr(null);
               setEditingId(mobileRecord.id);
-              setEditDraft({ date: mobileRecord.date, ref: mobileRecord.ref || "", payee: mobileRecord.payee,
+              setEditDraft({ expectedUpdatedAt: entryById.get(mobileRecord.id)?.updated_at ?? undefined, date: mobileRecord.date, ref: mobileRecord.ref || "", payee: mobileRecord.payee,
                 type: uiTypeFromRaw(mobileRecord.rawType), method: uiMethodFromRaw(mobileRecord.rawMethod),
                 category: mobileRecord.category || "", categoryId: mobileRecord.categoryId ?? null,
                     amountStr: signedDecimal(mobileRecord.amountCents) });
@@ -5365,6 +5419,9 @@ function AccountLedger() {
           </div>
         ) : undefined}>
         {mobileRecord ? <div className="space-y-3">
+          {selectedBusinessId && entryById.get(mobileRecord.id)?.check_id && (
+            <CheckCopyButton businessId={selectedBusinessId} checkId={entryById.get(mobileRecord.id)!.check_id!} label={mobileRecord.payee} />
+          )}
           <div className="flex items-start justify-between gap-3 text-sm font-semibold"><span>{mobileRecord.payee}</span><span className="whitespace-nowrap">{mobileRecord.amountStr}</span></div>
           {err || mutErr ? <p role="alert" className="text-sm text-bb-status-danger-fg">{err || mutErr}</p> : null}
           {editingId === mobileRecord.id && editDraft ? <div className="grid gap-3">

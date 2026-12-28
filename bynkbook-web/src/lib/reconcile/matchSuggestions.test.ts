@@ -195,3 +195,15 @@ describe("reconciliation match suggestions", () => {
     expect([...suggestions[0].bankTxnIds].sort()).toEqual(["bank-a", "bank-b"]);
   });
 });
+
+test.each([["2025-12-29",1],["2025-12-28",0],["2026-01-04",1],["2026-01-05",0]] as const)(
+  "split search across year boundary at %s", (date, count) => {
+    const rows = buildReconcileSuggestions({
+      bankTransactions:[bank({posted_date:"2026-01-01",amount_cents:"-3000"})],
+      expectedEntries:[entry({id:"a", date, amount_cents:"-1000"}),entry({id:"b",date,amount_cents:"-2000"})],
+      asOfDate:"2026-01-10",
+    });
+    expect(rows).toHaveLength(count);
+    if (count) expect(rows[0]).toMatchObject({kind:"SPLIT",quality:"REVIEW"});
+  }
+);

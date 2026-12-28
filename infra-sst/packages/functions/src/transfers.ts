@@ -1,3 +1,4 @@
+import { createOperationId, duplicateWrite } from "./lib/createOperation";
 import { randomUUID } from "crypto";
 import { getPrisma } from "./lib/db";
 import { logActivity } from "./lib/activityLog";
@@ -197,10 +198,13 @@ export async function handler(event: any) {
       const methodField = body?.method ?? null;
       const status = String(body?.status ?? "EXPECTED").trim();
 
+      const transferIdForCreate = createOperationId("transfer", biz, acct, sub, body.operation_id);
+      if (!transferIdForCreate) return json(400, { ok: false, error: "Invalid operation identifier" });
       const created = await prisma.$transaction(async (tx: any) => {
         const transfer = await tx.transfer.create({
           data: {
             business_id: biz,
+            id: transferIdForCreate,
             from_account_id: fromAccountId,
             to_account_id: toAccountFinalId,
             created_at: new Date(),
@@ -459,6 +463,7 @@ export async function handler(event: any) {
 
     return json(404, { ok: false, error: "Not Found", method, path });
   } catch (err: any) {
+    if (err?.code === "P2002") return json(409, duplicateWrite);
     if (err instanceof TransferConflict || err?.code === "P2034") {
       return json(409, { ok: false, error: "The transfer changed or was matched. Refresh both accounts before retrying." });
     }

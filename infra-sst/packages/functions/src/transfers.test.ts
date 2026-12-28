@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handler } from "./transfers";
 
 const mocks = vi.hoisted(() => ({
-  legs: vi.fn(), update: vi.fn(), transfer: vi.fn(), closed: vi.fn(),
+  create: vi.fn(), insert: vi.fn(), legs: vi.fn(), update: vi.fn(), transfer: vi.fn(), closed: vi.fn(),
 }));
 vi.mock("./lib/db", () => ({
   getPrisma: async () => ({
@@ -11,7 +11,7 @@ vi.mock("./lib/db", () => ({
     transfer: { findFirst: async () => ({ id: "t", from_account_id: "A", to_account_id: "B" }) },
     entry: { findMany: mocks.legs },
     $transaction: (run: (tx: unknown) => Promise<void>) => run({
-      transfer: { updateMany: mocks.transfer }, entry: { updateMany: mocks.update },
+      transfer: { create: mocks.create, updateMany: mocks.transfer }, entry: { create: mocks.insert, updateMany: mocks.update },
     }),
   }),
 }));
@@ -99,4 +99,24 @@ describe("transfer updates", () => {
     expect(mocks.transfer).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
   });
+});
+
+it("replaying a transfer cannot write two additional legs", async () => {
+  mocks.closed.mockResolvedValue({ok:true});
+  const keys = new Set<string>();
+  mocks.create.mockImplementation(async ({data}) => {
+    if (keys.has(data.id)) throw {code:"P2002"};
+    keys.add(data.id);
+    return {id:data.id};
+  });
+  mocks.insert.mockImplementation(async ({data}) => ({id:data.id}));
+  const submit = () => handler({
+    requestContext:{authorizer:{jwt:{claims:{sub:"owner"}}},http:{method:"POST",path:"/transfers"}},
+    pathParameters:{businessId:"biz",accountId:"A"},
+    body:JSON.stringify({operation_id:"4a86e483-12e7-4678-b120-2b8ef5b7a409",date:"2026-04-02",to_account_id:"B",amount_cents:-1200}),
+  });
+  expect((await submit()).statusCode).toBe(200);
+  expect((await submit()).statusCode).toBe(409);
+  expect(mocks.insert).toHaveBeenCalledTimes(2);
+  expect(mocks.insert.mock.calls.map(([args]) => args.data.amount_cents)).toEqual([-1200n,1200n]);
 });

@@ -197,6 +197,17 @@ export default function AppShellInner({ children }: { children: React.ReactNode 
   const pathname = usePathname();
   const sp = useSearchParams();
   const router = useRouter();
+  const warmedRoutes = useRef(new Map<string, number>());
+  function warmRoute(link: string) {
+    if (!/^\/(dashboard|ledger|reconcile|reports)([?/#]|$)/.test(link)) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (connection?.saveData || !navigator.onLine) return;
+    const now = Date.now();
+    if (now - (warmedRoutes.current.get(link) ?? 0) < 30000) return;
+    if (warmedRoutes.current.size >= 16) warmedRoutes.current.clear();
+    warmedRoutes.current.set(link, now);
+    router.prefetch(link);
+  }
   const qc = useQueryClient();
 
   const appEnv = useMemo(() => getConfiguredAppEnvironment(), []);
@@ -732,6 +743,8 @@ export default function AppShellInner({ children }: { children: React.ReactNode 
                       <Link
                         href={link}
                         prefetch={false}
+                    onMouseEnter={() => warmRoute(link)}
+                    onFocus={() => warmRoute(link)}
                         className="relative flex items-center justify-center w-full"
                         onClick={onNavigate}
                       >
@@ -773,6 +786,8 @@ export default function AppShellInner({ children }: { children: React.ReactNode 
                     <Link
                       href={link}
                       prefetch={false}
+                    onMouseEnter={() => warmRoute(link)}
+                    onFocus={() => warmRoute(link)}
                       className="flex w-full items-center gap-2 transition-colors duration-200"
                       onClick={onNavigate}
                     >

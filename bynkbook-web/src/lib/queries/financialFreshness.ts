@@ -41,7 +41,8 @@ export function invalidateFinancialReads(client: QueryClient, scope: FinancialSc
   return client.invalidateQueries({
     predicate: ({ queryKey: key }) => {
       if (key[0] === "dashboardExec") return key[2] === scope.businessId;
-      if (key[0] !== "entries" && key[0] !== "ledgerSummary") return false;
+      if (key[0] === "checks" && key[2] === "review") return key[1] === scope.businessId;
+      if (!["entries", "ledgerSummary", "entryIssues", "matchPlacement"].includes(String(key[0]))) return false;
       return key[1] === scope.businessId && (!scope.accountId || key[2] === scope.accountId);
     },
     // The current screen owns its mutation refresh. Other screens refresh on return.

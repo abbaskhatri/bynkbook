@@ -14,6 +14,7 @@ export type Entry = {
   amount_cents: string; // integer string (safe for BigInt)
   type: string;
   method: string | null;
+  check_id?: string | null;
   status: string;
 
   category_id?: string | null;
@@ -176,6 +177,7 @@ function normalizeEntry(raw: any): Entry {
     amount_cents,
     type,
     method,
+    check_id: asString(pick(raw, ["check_id", "checkId"])) ?? null,
     status,
     category_id,
     category_name,
@@ -358,6 +360,7 @@ export async function listAllEntries(params: {
 export async function createEntry(params: {
   businessId: string;
   accountId: string;
+  operationId?: string;
   input: {
     date: string; // YYYY-MM-DD
     payee: string;
@@ -374,6 +377,7 @@ export async function createEntry(params: {
 
   // Send both snake_case and camelCase aliases (compat safe)
   const payload: any = {
+    operation_id: params.operationId ?? crypto.randomUUID(),
     date: input.date,
 
     payee: input.payee,
@@ -431,6 +435,7 @@ export async function updateEntry(params: {
   accountId: string;
   entryId: string;
   updates: {
+    expected_updated_at?: string;
     date?: string; // YYYY-MM-DD
     payee?: string;
     memo?: string;

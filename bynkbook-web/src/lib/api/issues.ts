@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { apiFetch } from "@/lib/api/client";
 export { ISSUES_PAGE_TYPES, isIssuesPageIssueType, type IssuesPageIssueType } from "./issueTypes";
 
@@ -183,6 +184,7 @@ export async function listAccountIssuesForEntryIds(params: {
   status?: "OPEN" | "RESOLVED" | "ALL";
   limit?: number;
   entryIds: string[];
+  cache?: QueryClient;
   chunkSize?: number;
   concurrency?: number;
 }): Promise<ListAccountIssuesResponse> {
@@ -201,15 +203,15 @@ export async function listAccountIssuesForEntryIds(params: {
   }
 
   const chunks = chunkEntryIds(ids, chunkSize);
-  const responses = await mapWithConcurrency(chunks, concurrency, (chunk) =>
-    listAccountIssues({
-      businessId,
-      accountId,
-      status,
-      limit,
-      entryIds: chunk,
-    })
-  );
+  const responses = await mapWithConcurrency(chunks, concurrency, (chunk) => {
+    const queryFn = () => listAccountIssues({ businessId, accountId, status, limit, entryIds: chunk });
+    // Prefix invalidation on edits covers these chunks too. Retain the server's
+    // order so appending a page does not reshuffle previously fetched chunks.
+    return params.cache ? params.cache.fetchQuery({
+      queryKey: ["entryIssues", businessId, accountId, "chunk", status, limit, chunk],
+      queryFn, staleTime: 120_000, gcTime: 300_000, retry: false,
+    }) : queryFn();
+  });
 
   const issuesById = new Map<string, EntryIssueRow>();
   let hasMore = false;

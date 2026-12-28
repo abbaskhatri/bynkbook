@@ -5,7 +5,8 @@ import { parseDateOnlyToUtcDate } from "./lib/dateOnly";
 const db = vi.hoisted(() => ({
   userBusinessRole: { findFirst: vi.fn() },
   businessRolePolicy: { findFirst: vi.fn() },
-  checkPrintSetting: { findMany: vi.fn() },
+  entry: { create: vi.fn() },
+  checkPrintSetting: { findMany: vi.fn(), findFirst: vi.fn() },
   checkPayment: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
   $transaction: vi.fn(),
 }));
@@ -75,4 +76,71 @@ it.each(["NONE", "VIEW", "FULL"])("respects %s ledger access for checks", async 
     expect(result.statusCode).toBe(200);
     expect(JSON.parse(result.body).can_write).toBe(ledger === "FULL");
   }
+});
+
+const sample = { ...draft, business_id: businessId, account: { name: "Checking" },
+  business: { name: "Example" }, check_number: "001234", issued_date: new Date("2026-01-04"),
+  payee_name: "Sample", memo: "Office", amount_cents: 12345n, bill_allocations: [] };
+const printed = { ...sample, status: "PRINTED", entry_id: "e", confirmed_at: new Date("2026-01-05") };
+function getCopy() {
+  return handler({
+    requestContext: { authorizer: { jwt: { claims: { sub: "user" } } },
+      http: { method: "GET", path: "/v1/businesses/" + businessId + "/checks/" + checkId + "/archive" } },
+    pathParameters: { businessId, checkId },
+  });
+}
+
+it("attaches a Letter PDF to the same conditional update that issues the payment", async () => {
+  db.checkPayment.findFirst.mockResolvedValue(sample);
+  expect((await submit("confirm-print")).statusCode).toBe(200);
+  const { where, data } = db.checkPayment.update.mock.calls[0][0];
+  expect(where).toEqual({ business_id: businessId, id: checkId, status: "DRAFT" });
+  expect(data.entry_id).toBe(db.entry.create.mock.calls[0][0].data.id);
+  expect(data.archive.create.saved_at).toEqual(data.confirmed_at);
+  const pdf = data.archive.create.pdf.toString("ascii");
+  expect(pdf.startsWith("%PDF-")).toBe(true);
+  for (const value of [data.entry_id, "001234", "Sample", "$123.45", "NON-NEGOTIABLE"]) {
+    expect(pdf.toLowerCase()).toContain(Buffer.from(value).toString("hex"));
+  }
+  expect(pdf.slice(Number(pdf.split("startxref")[1].split("%%")[0]))).toMatch(/^xref/);
+});
+
+it("keeps the first PDF and payment on reprint", async () => {
+  db.checkPayment.findFirst.mockResolvedValue(printed);
+  db.checkPayment.update.mockResolvedValue({ ...printed, print_count: 2 });
+  expect((await submit("confirm-print")).statusCode).toBe(200);
+  expect(db.checkPayment.update.mock.calls[0][0].data).not.toHaveProperty("archive");
+  expect(db.entry.create).not.toHaveBeenCalled();
+});
+
+it("blocks archive reads without ledger access before looking up the check", async () => {
+  db.businessRolePolicy.findFirst.mockResolvedValue({ policy_json: { ledger: "NONE" } });
+  expect((await getCopy()).statusCode).toBe(403);
+  expect(db.checkPayment.findFirst).not.toHaveBeenCalled();
+});
+
+it.each([null, draft, { ...draft, status: "VOIDED" }])("never returns an unissued check %j", async row => {
+  db.checkPayment.findFirst.mockResolvedValue(row);
+  expect((await getCopy()).statusCode).toBe(404);
+});
+
+it.each(["VOIDED", "CLEARED"])("returns the original bytes with current status %s", async status => {
+  db.businessRolePolicy.findFirst.mockResolvedValue({ policy_json: { ledger: "VIEW" } });
+  const pdf = Buffer.from("%PDF-original");
+  db.checkPayment.findFirst.mockResolvedValue({ ...printed, status: status === "VOIDED" ? status : "PRINTED",
+    entry: { bankMatches: [{}] }, archive: { pdf, saved_at: printed.confirmed_at } });
+  const result = await getCopy();
+  expect(db.checkPayment.findFirst.mock.calls[0][0].where).toEqual({ business_id: businessId, id: checkId });
+  expect(result.headers).toMatchObject({ "cache-control": "private, no-store" });
+  expect(JSON.parse(result.body)).toMatchObject({ status, pdf_base64: pdf.toString("base64") });
+  expect(db.checkPayment.update).not.toHaveBeenCalled();
+});
+
+it("labels legacy copies and does not backfill from current data", async () => {
+  db.checkPayment.findFirst.mockResolvedValue(printed);
+  const copy = JSON.parse((await getCopy()).body);
+  expect(copy.saved_at).toBeNull();
+  expect(Buffer.from(copy.pdf_base64, "base64").toString("ascii").toLowerCase())
+    .toContain(Buffer.from("RECONSTRUCTED / NOT AN ORIGINAL").toString("hex"));
+  expect(db.checkPayment.update).not.toHaveBeenCalled();
 });

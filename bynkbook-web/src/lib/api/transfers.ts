@@ -3,6 +3,7 @@ import { apiFetch } from "@/lib/api/client";
 export async function createTransfer(params: {
   businessId: string;
   fromAccountId: string;
+  operationId?: string;
   input: {
     to_account_id: string;
     date: string; // YYYY-MM-DD
@@ -17,6 +18,7 @@ export async function createTransfer(params: {
   return apiFetch(`/v1/businesses/${businessId}/accounts/${fromAccountId}/transfers`, {
     method: "POST",
     body: JSON.stringify({
+      operation_id: params.operationId ?? crypto.randomUUID(),
       to_account_id: input.to_account_id,
       date: input.date,
       amount_cents: input.amount_cents,

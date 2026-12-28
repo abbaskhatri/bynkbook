@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { deriveBillStatus } from "./ap";
+import { createOperationId } from "./lib/createOperation";
 
 const businessId = "11111111-1111-4111-8111-111111111111";
 const accountId = "22222222-2222-4222-8222-222222222222";
@@ -292,7 +293,7 @@ describe("AP unapply-and-delete closed period safety", () => {
       select: { id: true, vendor_id: true, date: true },
     });
     expect(prisma.closedPeriod.findFirst).toHaveBeenCalledWith({
-      where: { business_id: businessId, month: "2026-04" },
+      where: { business_id: businessId, month: { gte: "2026-04" } },
       select: { id: true },
     });
     expect(prisma.billPaymentApplication.findMany).not.toHaveBeenCalled();
@@ -345,6 +346,18 @@ describe("AP unapply-and-delete closed period safety", () => {
 });
 
 describe("AP apply closed period safety", () => {
+  test.each([applyPaymentEvent, unapplyAndDeleteEvent])("accepts retry-safe ledger IDs and still enforces write permission (%s)", async makeEvent => {
+    const prisma = createApMutationPrisma({ role: "VIEWER" });
+    const handler = await loadApHandlerWithPrisma(prisma);
+    const event = makeEvent();
+    const id = createOperationId("entry", businessId, accountId, "user-1", entryId)!;
+    event.pathParameters.entryId = id;
+    event.requestContext.http.path = event.requestContext.http.path.replace(entryId, id);
+    const res = await handler(event);
+    expect(res.statusCode).toBe(403);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
   test("blocks before reading bills or creating applications when the payment date is closed", async () => {
     const prisma = createApApplyPrisma({
       entryDate: new Date("2026-04-15T00:00:00.000Z"),
@@ -367,7 +380,7 @@ describe("AP apply closed period safety", () => {
       select: { id: true, account_id: true, amount_cents: true, vendor_id: true, date: true },
     });
     expect(prisma.closedPeriod.findFirst).toHaveBeenCalledWith({
-      where: { business_id: businessId, month: "2026-04" },
+      where: { business_id: businessId, month: { gte: "2026-04" } },
       select: { id: true },
     });
     expect(prisma.bill.findMany).not.toHaveBeenCalled();

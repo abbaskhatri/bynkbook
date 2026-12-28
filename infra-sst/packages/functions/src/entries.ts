@@ -1,3 +1,5 @@
+import { entryVersion } from "./lib/entryVersion";
+import { createOperationId, duplicateWrite } from "./lib/createOperation";
 import { isCalendarDay } from "./lib/dateOnly";
 import { canReadFeatures } from "./lib/authz";
 import { getPrisma } from "./lib/db";
@@ -133,8 +135,7 @@ export async function handler(event: any) {
   // -------------------------
   // Phase F2: bulk apply category suggestions
   // POST /v1/businesses/{businessId}/accounts/{accountId}/entries/apply-category-batch
-  // Returns per-item results. Category-only cleanup is metadata, so closed
-  // periods do not block this endpoint.
+  // Revalidate each item before applying an approved category.
   // -------------------------
   const isApplyCategoryBatch =
     method === "POST" &&
@@ -233,6 +234,7 @@ export async function handler(event: any) {
         amount_cents: true,
         type: true,
         category_id: true,
+        updated_at: true,
       },
     });
 
@@ -282,6 +284,10 @@ export async function handler(event: any) {
         })
       : { suggestionsById: {} as Record<string, any[]> };
 
+    const boundary = await prisma.closedPeriod.findFirst({
+      where: { business_id: biz }, orderBy: { month: "desc" }, select: { month: true },
+    });
+    const seen = new Set<string>();
     const results: any[] = [];
     let applied = 0;
     let blocked = 0;
@@ -348,14 +354,33 @@ export async function handler(event: any) {
         }
       }
 
+      const existingEntry = entryById.get(entryId);
+      const day = normalizeToYmd(existingEntry.date);
+      if (!day || !isCalendarDay(day) || (boundary && day.slice(0, 7) <= boundary.month)) {
+        results.push({ entryId, ok: false, code: "CLOSED_PERIOD", error: "Check the date and closed period." });
+        blocked++;
+        continue;
+      }
+      if (seen.has(entryId)) {
+        results.push({ entryId, ok: false, code: "DUPLICATE_REQUEST", error: "Already included in this batch." });
+        blocked++;
+        continue;
+      }
+      seen.add(entryId);
       try {
-        await prisma.entry.update({
-          where: { id: entryId },
-          data: { category_id: categoryId },
+        const version = entryVersion(existingEntry.updated_at);
+        const changed = await prisma.entry.updateMany({
+          where: { id: entryId, business_id: biz, account_id: acct, deleted_at: null,
+            category_id: existingEntry.category_id, updated_at: version.where },
+          data: { category_id: categoryId, updated_at: version.next },
         });
-
-        const existingEntry = entryById.get(entryId);
-        if (existingEntry) {
+        if (changed.count !== 1) {
+          results.push({ entryId, ok: false, code: "ENTRY_CHANGED", error: "Entry changed. Refresh to review." });
+          blocked++;
+          continue;
+        }
+        let feedbackSaved = true;
+        try {
           await writeCategoryMemoryFeedback({
             prisma,
             business_id: biz,
@@ -369,10 +394,9 @@ export async function handler(event: any) {
             selected_category_id: categoryId,
             suggested_category_id: it.suggested_category_id ?? null,
           });
-        }
-
+        } catch { feedbackSaved = false; }
         applied++;
-        results.push({ entryId, ok: true });
+        results.push({ entryId, ok: true, feedbackSaved });
       } catch (e: any) {
         results.push({ entryId, ok: false, code: "UPDATE_FAILED", error: e?.message ?? "Update failed" });
         blocked++;
@@ -1134,6 +1158,7 @@ export async function handler(event: any) {
         where,
         orderBy: [{ date: "desc" }, { created_at: "desc" }, { id: "desc" }],
         take: limit + 1,
+        include: { checkPayment: { select: { id: true, confirmed_at: true } } },
       }),
       prisma.entry.count({ where: whereBase }),
       prisma.account.findFirst({
@@ -1335,6 +1360,8 @@ export async function handler(event: any) {
         method: e.method,
         status: e.status,
 
+        check_id: e.checkPayment?.confirmed_at ? e.checkPayment.id : null,
+
         // Payment marker
         entry_kind: (e as any).entry_kind ?? "GENERAL",
 
@@ -1510,50 +1537,61 @@ export async function handler(event: any) {
       if (!hit) return json(400, { ok: false, error: "Invalid vendor" });
     }
 
-    const entryUuid = randomUUID();
-    const created = await prisma.entry.create({
-      data: {
-        id: entryUuid,
-        business_id: biz,
-        account_id: acct,
-        date: new Date(date + "T00:00:00Z"),
-        payee,
-        memo,
-        category_id,
-        vendor_id,
-        amount_cents: amount,
-        type,
-        method: methodField,
-        status,
-        is_adjustment: type === "ADJUSTMENT",
-        adjusted_at: type === "ADJUSTMENT" ? new Date() : null,
-        adjusted_by_user_id: type === "ADJUSTMENT" ? sub : null,
-        deleted_at: null,
-        created_at: new Date(),
-        updated_at: new Date(),
-      },
-    });
-
-    if (category_id) {
-      await writeCategoryMemoryFeedback({
-        prisma,
-        business_id: biz,
-        entry: {
-          id: created.id,
-          payee: created.payee,
-          memo: created.memo,
-          amount_cents: created.amount_cents,
-          type: created.type,
+    const entryUuid = createOperationId("entry", biz, acct, sub, body.operation_id);
+    if (!entryUuid) return json(400, { ok: false, error: "Invalid operation identifier" });
+    let created;
+    try {
+      created = await prisma.entry.create({
+        data: {
+          id: entryUuid,
+          business_id: biz,
+          account_id: acct,
+          date: new Date(date + "T00:00:00Z"),
+          payee,
+          memo,
+          category_id,
+          vendor_id,
+          amount_cents: amount,
+          type,
+          method: methodField,
+          status,
+          is_adjustment: type === "ADJUSTMENT",
+          adjusted_at: type === "ADJUSTMENT" ? new Date() : null,
+          adjusted_by_user_id: type === "ADJUSTMENT" ? sub : null,
+          deleted_at: null,
+          created_at: new Date(),
+          updated_at: new Date(),
         },
-        selected_category_id: category_id,
-        suggested_category_id,
       });
+    } catch (error: any) {
+      if (error?.code === "P2002") return json(409, duplicateWrite);
+      throw error;
+    }
+
+    let feedbackSaved = true;
+    if (category_id) {
+      try {
+        await writeCategoryMemoryFeedback({
+          prisma,
+          business_id: biz,
+          entry: {
+            id: created.id,
+            payee: created.payee,
+            memo: created.memo,
+            amount_cents: created.amount_cents,
+            type: created.type,
+          },
+          selected_category_id: category_id,
+          suggested_category_id,
+        });
+      } catch { feedbackSaved = false; }
     }
 
     return json(201, {
-      ok: true,
+      ok: true, feedbackSaved,
       entry: {
         id: created.id,
+        updated_at: created.updated_at,
         business_id: created.business_id,
         account_id: created.account_id,
         date,

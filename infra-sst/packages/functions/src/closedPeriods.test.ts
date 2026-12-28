@@ -62,6 +62,7 @@ async function loadHandler(options: {
     logActivity: vi.fn(),
   }));
 
+  vi.doMock("./lib/authz", () => ({authorizeWrite: async () => ({allowed:true})}));
   const mod = await import("./closedPeriods");
   return { handler: mod.handler, prisma };
 }
@@ -205,3 +206,17 @@ describe("closed period preview", () => {
     }
   });
 });
+
+test.each([["OWNER","2026-01",409],["OWNER","2026-02",200],["ADMIN","2026-02",403]] as const)(
+  "%s reopen %s honors the latest boundary", async (role,month,status) => {
+    const {handler,prisma} = await loadHandler({role});
+    prisma.$transaction.mockImplementation(async run => run(prisma));
+    prisma.closedPeriod.findFirst.mockResolvedValue({month:"2026-02"});
+    prisma.closedPeriod.deleteMany.mockResolvedValue({count:1});
+    const event = previewEvent();
+    event.requestContext.http.method = "DELETE";
+    const res = await handler({...event,pathParameters:{...event.pathParameters,month}});
+    expect(res.statusCode).toBe(status);
+    expect(prisma.closedPeriod.deleteMany).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  }
+);

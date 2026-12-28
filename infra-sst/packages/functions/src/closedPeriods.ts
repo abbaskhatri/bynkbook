@@ -1,3 +1,4 @@
+import { isCalendarDay } from "./lib/dateOnly";
 import { getPrisma } from "./lib/db";
 import { logActivity } from "./lib/activityLog";
 import { authorizeWrite } from "./lib/authz";
@@ -41,7 +42,7 @@ function isOwnerOrAdmin(role: string | null | undefined) {
 }
 
 function isValidMonth(m: string) {
-  return /^\d{4}-\d{2}$/.test(m);
+  return isCalendarDay(m + "-01");
 }
 
 export async function handler(event: any) {
@@ -84,8 +85,8 @@ export async function handler(event: any) {
     const accountIdRaw = String(q.accountId ?? "all").trim();
     const accountId = !accountIdRaw || accountIdRaw.toLowerCase() === "all" ? null : accountIdRaw;
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) return json(400, { ok: false, error: "from is required (YYYY-MM-DD)" });
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(to)) return json(400, { ok: false, error: "to is required (YYYY-MM-DD)" });
+    if (!isCalendarDay(from)) return json(400, { ok: false, error: "from is required (YYYY-MM-DD)" });
+    if (!isCalendarDay(to) || from > to) return json(400, { ok: false, error: "to is required (YYYY-MM-DD)" });
 
     // Months affected derived from normalized YYYY-MM-DD strings (no Date month math)
     function monthsBetween(a: string, b: string) {
@@ -359,7 +360,7 @@ export async function handler(event: any) {
 
     const body = readBody(event);
     const through_date = String(body?.through_date ?? "").trim(); // YYYY-MM-DD
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(through_date)) {
+    if (!isCalendarDay(through_date)) {
       return json(400, { ok: false, error: "through_date is required (YYYY-MM-DD)" });
     }
 
@@ -456,6 +457,7 @@ export async function handler(event: any) {
     const m = String(body?.month ?? "").trim();
     if (!isValidMonth(m)) return json(400, { ok: false, error: "month is required (YYYY-MM)" });
 
+    if (monthEndYmd(m) > todayYmd()) return json(409, { ok: false, code: "CANNOT_CLOSE_BEYOND_TODAY", error: "Choose a completed month." });
     const existing = await prisma.closedPeriod.findFirst({
       where: { business_id: biz, month: m },
       select: { month: true, closed_at: true, closed_by_user_id: true },
@@ -486,15 +488,18 @@ export async function handler(event: any) {
     const m = String(month ?? "").trim();
     if (!isValidMonth(m)) return json(400, { ok: false, error: "month path param is required (YYYY-MM)" });
 
-    await prisma.closedPeriod.deleteMany({ where: { business_id: biz, month: m } });
-
-    await logActivity(prisma, {
-      businessId: biz,
-      actorUserId: sub,
-      eventType: "CLOSED_PERIOD_REOPENED",
-      payloadJson: { month: m },
-      scopeAccountId: null,
-    });
+    const reopened = await prisma.$transaction(async (tx: any) => {
+      const last = await tx.closedPeriod.findFirst({
+        where: { business_id: biz }, orderBy: { month: "desc" }, select: { month: true },
+      });
+      if (last?.month !== m) return false;
+      const removed = await tx.closedPeriod.deleteMany({ where: { business_id: biz, month: m } });
+      if (!removed.count) return false;
+      await logActivity(tx, { businessId: biz, actorUserId: sub, eventType: "CLOSED_PERIOD_REOPENED",
+        payloadJson: { month: m }, scopeAccountId: null });
+      return true;
+    }, { isolationLevel: "Serializable" });
+    if (!reopened) return json(409, { ok: false, error: "Reopen the latest closed period first. Refresh and try again." });
 
     return json(200, { ok: true });
   }

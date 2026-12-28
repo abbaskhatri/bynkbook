@@ -107,3 +107,19 @@ export async function voidCheck(businessId: string, checkId: string, reason: str
     body: JSON.stringify({ reason }),
   });
 }
+
+export type CheckCopy = {
+  check_number: string;
+  status: CheckStatus;
+  saved_at: string | null;
+  confirmed_at: string;
+  issued_date: string;
+  amount_cents: string;
+  payee: string;
+  pdf_base64: string;
+};
+
+export function getCheckCopy(businessId: string, checkId: string, signal: AbortSignal): Promise<CheckCopy> {
+  return apiFetch("/v1/businesses/" + encodeURIComponent(businessId) + "/checks/" +
+    encodeURIComponent(checkId) + "/archive", { signal, cache: "no-store" });
+}

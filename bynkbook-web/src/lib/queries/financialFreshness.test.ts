@@ -32,10 +32,12 @@ describe("financial navigation freshness", () => {
       ["ledgerSummary", "biz-a", "acct-a"], ["entries", "biz-b", "acct-a"],
       ["dashboardExec", "pnlSummary", "biz-a", "all"],
       ["dashboardExec", "pnlSummary", "biz-b", "all"], ["plaidStatus", "biz-a", "acct-a"],
+      ["entryIssues","biz-a","acct-a","chunk"], ["entryIssues","biz-a","acct-b","chunk"],
+      ["matchPlacement","biz-a","acct-a"], ["checks","biz-a","review"],
     ];
     keys.forEach(key => client.setQueryData(key, []));
     await invalidateFinancialReads(client, { businessId: "biz-a", accountId: "acct-a" });
-    expect(keys.map(key => client.getQueryState(key)?.isInvalidated)).toEqual([true, false, true, false, true, false, false]);
+    expect(keys.map(key => client.getQueryState(key)?.isInvalidated)).toEqual([true, false, true, false, true, false, false, true, false, true, true]);
     client.clear();
   });
 
