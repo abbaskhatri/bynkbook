@@ -14,6 +14,7 @@ export type Entry = {
   amount_cents: string; // integer string (safe for BigInt)
   type: string;
   method: string | null;
+  check_id?: string | null;
   status: string;
 
   category_id?: string | null;
@@ -176,6 +177,7 @@ function normalizeEntry(raw: any): Entry {
     amount_cents,
     type,
     method,
+    check_id: asString(pick(raw, ["check_id", "checkId"])) ?? null,
     status,
     category_id,
     category_name,

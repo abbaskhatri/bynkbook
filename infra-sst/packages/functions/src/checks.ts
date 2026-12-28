@@ -1,3 +1,4 @@
+import { renderCheckArchive } from "./lib/checkArchive";
 import { randomUUID } from "node:crypto";
 
 import { getPrisma } from "./lib/db";
@@ -102,6 +103,15 @@ async function requireWrite(prisma: any, args: { businessId: string; accountId?:
   return allowed.allowed ? null : json(403, { ok: false, error: "Policy denied", code: allowed.code ?? "POLICY_DENIED" });
 }
 
+function recordPdf(row: any, business: string, account: string, reconstructed = false) {
+  return renderCheckArchive({
+    business, account, number: row.check_number, date: serializeDateOnly(row.issued_date) ?? "",
+    confirmed: row.confirmed_at.toISOString(), entry: row.entry_id ?? "", payee: row.payee_name,
+    address: row.payee_address, memo: row.memo, cents: BigInt(row.amount_cents),
+    bills: Array.isArray(row.bill_allocations) ? row.bill_allocations : [], reconstructed,
+  });
+}
+
 function publicCheck(row: any) {
   const cleared = !!row?.entry && (
     (Array.isArray(row.entry.bankMatches) && row.entry.bankMatches.length > 0) ||
@@ -201,6 +211,28 @@ async function handleChecks(event: any) {
   const prisma = await getPrisma();
   const role = await roleFor(prisma, businessId, userId);
   if (!role) return json(403, { ok: false, error: "Forbidden" });
+
+  if (method === "GET" && isUuid(checkId) && path === "/v1/businesses/"+businessId+"/checks/"+checkId+"/archive") {
+    const access = await ledgerAccess(prisma, businessId, role);
+    if (!access.view) return json(403, { ok: false, error: "Ledger access is required to view checks." });
+    const row = await prisma.checkPayment.findFirst({
+      where: { id: checkId, business_id: businessId },
+      include: { ...checkInclude, archive: true, business: { select: { name: true } } },
+    });
+    if (!row?.confirmed_at || !["PRINTED","VOIDED"].includes(row.status)) {
+      return json(404, { ok: false, error: "Issued check not found." });
+    }
+    // A legacy copy never becomes an original and viewing it never writes anything.
+    const bytes = row.archive ? Buffer.from(row.archive.pdf)
+      : recordPdf(row, row.business.name, row.account.name, true);
+    const response = json(200, {
+      ok: true, check_number: row.check_number, status: publicCheck(row).status,
+      saved_at: row.archive?.saved_at.toISOString() ?? null,
+      confirmed_at: row.confirmed_at.toISOString(), pdf_base64: bytes.toString("base64"),
+      payee: row.payee_name, amount_cents: String(row.amount_cents), issued_date: serializeDateOnly(row.issued_date),
+    });
+    return { ...response, headers: { ...response.headers, "cache-control": "private, no-store" } };
+  }
 
   if (method === "GET" && path === `/v1/businesses/${businessId}/checks`) {
     const access = await ledgerAccess(prisma, businessId, role);
@@ -418,7 +450,10 @@ async function handleChecks(event: any) {
     if (!closed.ok) return closed.response;
 
     const result = await prisma.$transaction(async (tx: any) => {
-      const current = await tx.checkPayment.findFirst({ where: { id: checkId, business_id: businessId } });
+      const current = await tx.checkPayment.findFirst({
+        where: { id: checkId, business_id: businessId },
+        include: { business: { select: { name: true } }, account: { select: { name: true } } },
+      });
       if (!current || current.status !== "DRAFT") return { ok: false, status: 409, error: "Check is no longer ready to confirm" };
 
       const snapshots = Array.isArray(current.bill_allocations) ? current.bill_allocations : [];
@@ -494,6 +529,9 @@ async function handleChecks(event: any) {
       }
       await updateBillsAfterApplicationChange(tx, businessId, normalized.rows.map((row) => row.bill_id));
 
+      const confirmedAt = new Date();
+      const pdf = recordPdf({ ...current, confirmed_at: confirmedAt, entry_id: entryId },
+        current.business.name, current.account.name);
       await tx.checkPayment.update({
         where: { id: current.id, business_id: businessId, status: "DRAFT" },
         data: {
@@ -501,8 +539,9 @@ async function handleChecks(event: any) {
           category_id: categoryId,
           status: "PRINTED",
           print_count: { increment: 1 },
-          last_printed_at: new Date(),
-          confirmed_at: new Date(),
+          last_printed_at: confirmedAt,
+          confirmed_at: confirmedAt,
+          archive: { create: { pdf, saved_at: confirmedAt } },
           updated_at: new Date(),
         },
       });

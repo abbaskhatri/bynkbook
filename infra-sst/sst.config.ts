@@ -844,6 +844,7 @@ api.route("PATCH /v1/businesses/{businessId}/vendors/{vendorId}", vendorsHandler
 api.route("DELETE /v1/businesses/{businessId}/vendors/{vendorId}", vendorsHandler, { auth: { jwt: { authorizer: authorizer.id } } });
 
 api.route("GET /v1/businesses/{businessId}/checks", checksHandler, { auth: { jwt: { authorizer: authorizer.id } } });
+api.route("GET /v1/businesses/{businessId}/checks/{checkId}/archive", checksHandler, { auth: { jwt: { authorizer: authorizer.id } } });
 api.route("POST /v1/businesses/{businessId}/checks", checksHandler, { auth: { jwt: { authorizer: authorizer.id } } });
 api.route("PUT /v1/businesses/{businessId}/checks/settings/{accountId}", checksHandler, { auth: { jwt: { authorizer: authorizer.id } } });
 api.route("POST /v1/businesses/{businessId}/checks/{checkId}/confirm-print", checksHandler, { auth: { jwt: { authorizer: authorizer.id } } });

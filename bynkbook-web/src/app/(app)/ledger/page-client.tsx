@@ -1,4 +1,5 @@
 "use client";
+import { CheckCopyButton } from "@/components/app/check-copy";
 import type { EntryList } from "@/lib/api/entries";
 
 /**
@@ -3844,6 +3845,10 @@ function AccountLedger() {
                   })()
                 ) : null}
 
+                {entryById.get(r.id)?.check_id && selectedBusinessId && (
+                  <CheckCopyButton businessId={selectedBusinessId} checkId={entryById.get(r.id)!.check_id!} label={r.payee} />
+                )}
+
                 {/* Single-line vendor indicator (persisted) */}
                 {!deletedRow && (r.vendorName || linkedVendorByEntryId[r.id]) ? (
                   <span className="inline-flex h-6 items-center gap-1 rounded-full bg-primary/10 px-1.5 text-[11px] text-primary max-w-[96px] shrink-0">
@@ -5414,6 +5419,9 @@ date: r.date,
           </div>
         ) : undefined}>
         {mobileRecord ? <div className="space-y-3">
+          {selectedBusinessId && entryById.get(mobileRecord.id)?.check_id && (
+            <CheckCopyButton businessId={selectedBusinessId} checkId={entryById.get(mobileRecord.id)!.check_id!} label={mobileRecord.payee} />
+          )}
           <div className="flex items-start justify-between gap-3 text-sm font-semibold"><span>{mobileRecord.payee}</span><span className="whitespace-nowrap">{mobileRecord.amountStr}</span></div>
           {err || mutErr ? <p role="alert" className="text-sm text-bb-status-danger-fg">{err || mutErr}</p> : null}
           {editingId === mobileRecord.id && editDraft ? <div className="grid gap-3">

@@ -1158,6 +1158,7 @@ export async function handler(event: any) {
         where,
         orderBy: [{ date: "desc" }, { created_at: "desc" }, { id: "desc" }],
         take: limit + 1,
+        include: { checkPayment: { select: { id: true, confirmed_at: true } } },
       }),
       prisma.entry.count({ where: whereBase }),
       prisma.account.findFirst({
@@ -1358,6 +1359,8 @@ export async function handler(event: any) {
         type: e.type,
         method: e.method,
         status: e.status,
+
+        check_id: e.checkPayment?.confirmed_at ? e.checkPayment.id : null,
 
         // Payment marker
         entry_kind: (e as any).entry_kind ?? "GENERAL",

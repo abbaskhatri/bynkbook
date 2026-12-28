@@ -1,7 +1,7 @@
 // Run with node scripts/recovery-drill.mjs from infra-sst. No project environment files.
 import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ try {
   writeFileSync(config, 'export default { datasource: { url: "postgresql://127.0.0.1:1/unused" } };');
   const ddl = run(process.execPath, [join(root,"node_modules/prisma/build/index.js"), "migrate","diff",
     "--config",config,"--from-empty","--to-schema",join(root,"prisma/schema.prisma"),"--script"]);
-  for (const table of ["business","account","transfer","entry","closed_period"]) {
+  for (const table of ["business","account","transfer","entry","closed_period","check_archive"]) {
     assert.ok(ddl.includes('CREATE TABLE "' + table + '"'), "Incomplete schema for " + table);
   }
   console.log("Offline schema generated");
@@ -34,7 +34,8 @@ try {
     for (const db of ["source_drill","restore_drill"]) exec("createdb","-U","postgres",db);
     const psql = db => ["exec","-i",id,"psql","-X","-U","postgres","-v","ON_ERROR_STOP=1","-Atq","-d",db];
     const sql = (db,input) => run("docker",psql(db),input).replaceAll("\r\n","\n");
-    sql("source_drill", ddl);
+    // Simulate the pre-archive database and apply the release migration in isolation.
+    sql("source_drill", ddl + "\nDROP TABLE check_archive;");
     const key = n => "'00000000-0000-4000-8000-" + String(n).padStart(12,"0") + "'";
     const b = key(1), a = key(2), c = key(3), t = key(4);
     sql("source_drill", [
@@ -45,19 +46,28 @@ try {
       ...[a,c].map((account,i) => "INSERT INTO entry(id,business_id,account_id,transfer_id,date,amount_cents,type) VALUES ("+
         [key(5+i),b,account,t,"'2024-02-29'",i?1250:-1250,"'TRANSFER'"].join(",")+");"),
       "INSERT INTO closed_period(business_id,month,closed_by_user_id) VALUES ("+b+",'2024-02','owner');",
+      "INSERT INTO check_payment(id,business_id,account_id,check_number,issued_date,payee_name,amount_cents,created_by_user_id) VALUES ("+
+        [key(7),b,a,"'0007'","'2024-03-01'","'Synthetic'",1250,"'owner'"].join(",")+");",
       "COMMIT;"
     ].join("\n"));
+    sql("source_drill", readFileSync(join(root,"prisma/migrations/20261226_check_archive/migration.sql"),"utf8"));
+    const sample = "255044462d312e340a00ff2525454f46";
+    const archiveInsert = "INSERT INTO check_archive(check_id,pdf,saved_at) VALUES ("+key(7)+",decode('"+sample+"','hex'),now());";
+    sql("source_drill", "BEGIN; UPDATE check_payment SET status='PRINTED',confirmed_at=now(); "+archiveInsert+" COMMIT;");
+    const archiveQuery = "SELECT status,encode(pdf,'hex'),saved_at=confirmed_at FROM check_payment JOIN check_archive ON check_id=id;";
+    assert.equal(sql("source_drill",archiveQuery),"PRINTED|"+sample+"|t");
     const snapshot = db => sql(db,[
       "SELECT count(*),sum(amount_cents),sum(abs(amount_cents)),count(DISTINCT account_id),count(DISTINCT transfer_id) FROM entry;",
       "SELECT month FROM closed_period;",
       "SELECT id,account_id,date,transfer_id,amount_cents FROM entry ORDER BY id;",
+      archiveQuery,
     ].join("\n"));
     const before = snapshot("source_drill");
     assert.ok(before.startsWith("2|0|2500|2|1\n2024-02\n"));
     exec("pg_dump","-U","postgres","-Fc","-f","/tmp/drill.dump","source_drill");
     exec("pg_restore","-U","postgres","--exit-on-error","--single-transaction","-d","restore_drill","/tmp/drill.dump");
     assert.equal(snapshot("restore_drill"),before);
-    console.log("Synthetic transfer and closed period restored successfully");
+    console.log("Synthetic transfer, closed period and check archive restored successfully");
     const verify = input => sql("restore_drill", input);
     // Require genuine overlap. Do not count a sequential replay as a race.
     function session(name) {
@@ -121,6 +131,15 @@ try {
     assert.equal(stale.code,0,stale.stderr);
     assert.equal(stale.stdout,"");
     assert.equal(verify("SELECT payee FROM entry WHERE id="+row+";"),"winner");
+    const duplicate = session("duplicate_archive");
+    duplicate.child.stdin.end("UPDATE check_payment SET status='VOIDED'; "+archiveInsert+" COMMIT;\n");
+    const rejected = await duplicate.done;
+    assert.notEqual(rejected.code,0);
+    assert.match(rejected.stderr,/duplicate key.*check_archive_pkey/i);
+    assert.equal(verify(archiveQuery),"PRINTED|"+sample+"|t");
+    verify("UPDATE check_payment SET print_count=print_count+1; UPDATE check_payment SET status='VOIDED',voided_at=now();");
+    assert.equal(verify(archiveQuery),"VOIDED|"+sample+"|t");
+    console.log("Duplicate archive rolled back and original bytes retained after reprint and void");
     console.log("Stale concurrent edit blocked at millisecond precision");
     const rollback = session("drill_rollback");
     rollback.child.stdin.end("UPDATE entry SET payee='discarded' WHERE id="+row+"; "+insert+" COMMIT;\n");
