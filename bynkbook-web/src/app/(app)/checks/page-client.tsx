@@ -75,7 +75,9 @@ function BusinessChecks({ businessId, businessesQ }: {
   const [settings, setSettings] = useState<CheckPrintSetting[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [registerFailed, setRegisterFailed] = useState(false);
+  const [lookupsFailed, setLookupsFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -116,28 +118,35 @@ function BusinessChecks({ businessId, businessesQ }: {
 
   const refreshVersion = useRef(0);
   const [receipt, setReceipt] = useState<CheckPayment | null>(null);
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (registerOnly = false) => {
     const version = ++refreshVersion.current;
     if (!businessId) return;
     setLoading(true);
     setError(null);
     try {
-      const [checkResult, vendorResult, categoryResult] = await Promise.all([
-        listChecks(businessId),
+      const lookups = registerOnly ? null : Promise.allSettled([
         listVendors({ businessId, sort: "name_asc" }),
         listCategories(businessId, { includeArchived: false }),
       ]);
+      const checkResult = await listChecks(businessId);
       if (version !== refreshVersion.current) return;
+      setRegisterFailed(false);
       setChecks(checkResult.checks ?? []);
       setRegisterWritable(checkResult.can_write === true);
       setHasMore(!!checkResult.has_more);
       setSettings(checkResult.settings ?? []);
-      setVendors(vendorResult.vendors ?? []);
-      setCategories(categoryResult.rows ?? []);
+      if (lookups) {
+        const [vendorResult, categoryResult] = await lookups;
+        if (version !== refreshVersion.current) return;
+        setLookupsFailed(vendorResult.status === "rejected" || categoryResult.status === "rejected");
+        if (vendorResult.status === "fulfilled") setVendors(vendorResult.value.vendors ?? []);
+        if (categoryResult.status === "fulfilled") setCategories(categoryResult.value.rows ?? []);
+      }
 
     } catch (err) {
       if (version !== refreshVersion.current) return;
       setRegisterWritable(false);
+      setRegisterFailed(true);
       setError(appErrorMessageOrNull(err) ?? "Checks could not be loaded.");
     } finally {
       if (version === refreshVersion.current) setLoading(false);
@@ -338,7 +347,7 @@ function BusinessChecks({ businessId, businessesQ }: {
       setReceipt(null);
       setChecks(rows => [result.check, ...rows.filter(row => row.id !== result.check.id)]);
       setComposerOpen(false);
-      void refresh();
+      void refresh(true);
       openSslt104PrintWindow({ check: result.check, businessName: business?.name ?? "Bynkbook business", setting: selectedSetting }, previewWindow);
       setPendingPrintedCheck(result.check);
       setPrintConfirmOpen(true);
@@ -385,7 +394,7 @@ function BusinessChecks({ businessId, businessesQ }: {
       setReceipt(issued);
       setPrintConfirmOpen(false);
       setPendingPrintedCheck(null);
-      await refresh();
+      await refresh(true);
     } catch (err) {
       if (pendingPrintedCheck.stored_status === "PRINTED") {
         setError("Reprint could not be verified. The payment was already recorded. Keep only one usable copy.");
@@ -429,7 +438,7 @@ function BusinessChecks({ businessId, businessesQ }: {
             icon={<FileCheck2 className="h-4 w-4" />}
             title="Checks"
             subtitle="Prepare, print, and track checks without requiring a vendor or invoice."
-            right={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => openSetup()} disabled={!canWrite || !checkingAccounts.length}><Settings2 className="h-4 w-4" /> Setup</Button><Button size="sm" onClick={openComposer} disabled={!canWrite || loading}><Printer className="h-4 w-4" /> New check</Button></div>}
+            right={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => openSetup()} disabled={!canWrite || !checkingAccounts.length}><Settings2 className="h-4 w-4" /> Setup</Button><Button size="sm" onClick={openComposer} disabled={!canWrite || loading || lookupsFailed}><Printer className="h-4 w-4" /> New check</Button></div>}
           />
         </div>
         <div className="border-t border-bb-border bg-bb-surface-soft px-4 py-3">
@@ -450,8 +459,18 @@ function BusinessChecks({ businessId, businessesQ }: {
       )}
       {error ? <InlineBanner title="Check printing needs attention" message={error} onRetry={() => void refresh()} /> : null}
 
-      {loading && checks.length === 0 ? (
+      {lookupsFailed && !registerFailed && <InlineBanner title="New checks paused" message="Vendors or categories could not load. You can still review existing checks." onRetry={() => void refresh()} />}
+      {!registerFailed && checks.some(check => check.status === "DRAFT") && (
+        <div role="status" className="rounded-lg border border-bb-border p-3 text-sm">
+          Draft checks are awaiting confirmation. If you already printed one, verify the number and amount and check the ledger for a duplicate. Use <strong>Already printed?</strong> on that draft to confirm without printing again.
+        </div>
+      )}
+      {registerFailed && !loading && checks.length === 0 ? (
+        <p role="alert">Check register unavailable. Refresh before creating another check.</p>
+      ) : loading && checks.length === 0 ? (
         <div className="flex min-h-48 items-center justify-center rounded-xl border border-bb-border bg-bb-surface-card"><Loader2 className="h-5 w-5 animate-spin text-bb-text-muted" /></div>
+      ) : checks.length === 0 && (!canWrite || lookupsFailed) ? (
+        <p>No checks yet</p>
       ) : checks.length === 0 ? (
         <EmptyStateCard title="No checks yet" description="Create a check for any payee, or link it to a vendor and open bills when useful." primary={{ label: "Create your first check", onClick: openComposer }} secondary={checkingAccounts.length ? { label: "Configure check stock", onClick: () => openSetup() } : null} />
       ) : (
