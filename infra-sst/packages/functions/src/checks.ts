@@ -125,6 +125,7 @@ function publicCheck(row: any) {
     account_id: row.account_id,
     account_name: row.account?.name ?? null,
     entry_id: row.entry_id ?? null,
+    entry_active: !!row.entry && !row.entry.deleted_at,
     vendor_id: row.vendor_id ?? null,
     vendor_name: row.vendor?.name ?? null,
     category_id: row.category_id ?? null,
@@ -190,6 +191,9 @@ export async function handler(event: any) {
   try {
     return await handleChecks(event);
   } catch (err: any) {
+    if (err?.code === "P2028" && event?.requestContext?.http?.path?.endsWith("/confirm-print")) {
+      return json(503, { ok: false, error: "The check confirmation timed out. Verify its status before retrying." });
+    }
     if (err instanceof CheckConflict || ["P2034", "P2025"].includes(err?.code)) {
       return json(409, { ok: false, error: "This check or a related record changed. Refresh and review before continuing." });
     }
@@ -237,8 +241,10 @@ async function handleChecks(event: any) {
   if (method === "GET" && path === `/v1/businesses/${businessId}/checks`) {
     const access = await ledgerAccess(prisma, businessId, role);
     if (!access.view) return json(403, { ok: false, error: "Ledger access is required to view checks." });
+    const requestedId = event.queryStringParameters?.checkId;
+    if (requestedId !== undefined && !isUuid(requestedId)) return json(400, { ok: false, error: "Invalid check ID" });
     const rows = await prisma.checkPayment.findMany({
-      where: { business_id: businessId },
+      where: { business_id: businessId, ...(requestedId ? { id: requestedId } : {}) },
       orderBy: [{ issued_date: "desc" }, { created_at: "desc" }],
       take: 251,
       include: checkInclude,
@@ -430,9 +436,21 @@ async function handleChecks(event: any) {
     if (denied) return denied;
     if (existing.status === "VOIDED") return json(409, { ok: false, error: "A voided check cannot be printed" });
 
+    const input = body(event);
+    const expected = input?.expected_print_count;
+    if (!input || (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 0))) {
+      return json(400, { ok: false, error: "Invalid print confirmation" });
+    }
     if (existing.status === "PRINTED") {
+      // Only count a reprint if the caller saw this exact print count.
+      // A lost first response must not turn a repeated confirmation into a reprint.
+      if (!existing.entry_id || !existing.confirmed_at || !existing.entry || existing.entry.deleted_at) {
+        return json(409, { ok: false, error: "The issued check has no active ledger entry. Review it before proceeding." });
+      }
+      if (expected === 0) return json(200, { ok: true, check: publicCheck(existing), already_confirmed: true });
+      if (expected !== undefined && expected !== existing.print_count) throw new CheckConflict();
       const updated = await prisma.checkPayment.update({
-        where: { id: existing.id, business_id: businessId, status: "PRINTED" },
+        where: { id: existing.id, business_id: businessId, status: "PRINTED", print_count: existing.print_count },
         data: { print_count: { increment: 1 }, last_printed_at: new Date(), updated_at: new Date() },
         include: checkInclude,
       });
@@ -446,6 +464,7 @@ async function handleChecks(event: any) {
       return json(200, { ok: true, check: publicCheck(updated) });
     }
 
+    if (expected !== undefined && expected !== 0) throw new CheckConflict();
     const closed = await assertNotClosedPeriod({ prisma, businessId, dateInput: existing.issued_date });
     if (!closed.ok) return closed.response;
 
@@ -532,8 +551,9 @@ async function handleChecks(event: any) {
       const confirmedAt = new Date();
       const pdf = recordPdf({ ...current, confirmed_at: confirmedAt, entry_id: entryId },
         current.business.name, current.account.name);
-      await tx.checkPayment.update({
+      const issued = await tx.checkPayment.update({
         where: { id: current.id, business_id: businessId, status: "DRAFT" },
+        include: checkInclude,
         data: {
           entry_id: entryId,
           category_id: categoryId,
@@ -554,10 +574,10 @@ async function handleChecks(event: any) {
           await tx.checkPrintSetting.update({ where: { id: setting.id }, data: { next_check_number: next, updated_at: new Date() } });
         }
       }
-      return { ok: true };
-    }, { isolationLevel: "Serializable" });
+      return { ok: true, issued };
+    }, { isolationLevel: "Serializable", timeout: 15000 });
     if (!result.ok) return json(result.status ?? 409, { ok: false, error: result.error });
-    const updated = await prisma.checkPayment.findFirst({ where: { id: checkId }, include: checkInclude });
+    const updated = result.issued;
     await logActivity(prisma, {
       businessId,
       actorUserId: userId,

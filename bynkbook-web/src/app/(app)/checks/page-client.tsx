@@ -54,6 +54,13 @@ export default function ChecksPageClient() {
   const businessesQ = useBusinesses();
   const urlBusinessId = searchParams.get("businessId") ?? searchParams.get("businessesId");
   const businessId = urlBusinessId ?? businessesQ.data?.[0]?.id ?? null;
+  return <BusinessChecks key={businessId} businessId={businessId} businessesQ={businessesQ} />;
+}
+
+function BusinessChecks({ businessId, businessesQ }: {
+  businessId: string | null;
+  businessesQ: ReturnType<typeof useBusinesses>;
+}) {
   const business = useMemo(() => (businessesQ.data ?? []).find((item: any) => item.id === businessId), [businessId, businessesQ.data]);
   const role = String(business?.role ?? "").toUpperCase();
   const [registerWritable, setRegisterWritable] = useState(false);
@@ -107,7 +114,10 @@ export default function ChecksPageClient() {
     [allocationByBill]
   );
 
+  const refreshVersion = useRef(0);
+  const [receipt, setReceipt] = useState<CheckPayment | null>(null);
   const refresh = useCallback(async () => {
+    const version = ++refreshVersion.current;
     if (!businessId) return;
     setLoading(true);
     setError(null);
@@ -117,6 +127,7 @@ export default function ChecksPageClient() {
         listVendors({ businessId, sort: "name_asc" }),
         listCategories(businessId, { includeArchived: false }),
       ]);
+      if (version !== refreshVersion.current) return;
       setChecks(checkResult.checks ?? []);
       setRegisterWritable(checkResult.can_write === true);
       setHasMore(!!checkResult.has_more);
@@ -125,10 +136,11 @@ export default function ChecksPageClient() {
       setCategories(categoryResult.rows ?? []);
 
     } catch (err) {
+      if (version !== refreshVersion.current) return;
       setRegisterWritable(false);
       setError(appErrorMessageOrNull(err) ?? "Checks could not be loaded.");
     } finally {
-      setLoading(false);
+      if (version === refreshVersion.current) setLoading(false);
     }
   }, [businessId]);
 
@@ -323,6 +335,8 @@ export default function ChecksPageClient() {
         memo: memo.trim() || null,
         bill_allocations: allocations,
       });
+      setReceipt(null);
+      setChecks(rows => [result.check, ...rows.filter(row => row.id !== result.check.id)]);
       setComposerOpen(false);
       void refresh();
       openSslt104PrintWindow({ check: result.check, businessName: business?.name ?? "Bynkbook business", setting: selectedSetting }, previewWindow);
@@ -364,12 +378,21 @@ export default function ChecksPageClient() {
     if (!businessId || !pendingPrintedCheck || !canWrite || busy) return;
     setBusy(true);
     try {
-      await confirmCheckPrint(businessId, pendingPrintedCheck.id);
+      setError(null);
+      setReceipt(null);
+      const issued = await confirmCheckPrint(businessId, pendingPrintedCheck);
+      setChecks(rows => rows.map(row => row.id === issued.id ? issued : row));
+      setReceipt(issued);
       setPrintConfirmOpen(false);
       setPendingPrintedCheck(null);
       await refresh();
     } catch (err) {
-      setError(appErrorMessageOrNull(err) ?? "The printed check could not be confirmed.");
+      if (pendingPrintedCheck.stored_status === "PRINTED") {
+        setError("Reprint could not be verified. The payment was already recorded. Keep only one usable copy.");
+        return;
+      }
+      setError((appErrorMessageOrNull(err) ?? "Confirmation could not be verified.") +
+        " Do not print again or enter another payment. Refresh Checks. If this check is still a draft, use Already printed? to confirm the existing paper check.");
     } finally {
       setBusy(false);
     }
@@ -380,6 +403,7 @@ export default function ChecksPageClient() {
     setBusy(true);
     try {
       await voidCheck(businessId, voidTarget.id, voidReason);
+      setReceipt(null);
       setVoidTarget(null);
       setVoidReason("");
       setPrintConfirmOpen(false);
@@ -419,6 +443,11 @@ export default function ChecksPageClient() {
         </div>
       </section>
 
+      {receipt && receipt.business_id === businessId && (
+        <div role="status" className="rounded-lg border border-bb-border bg-bb-surface-card p-3 text-sm">
+          Check #{receipt.check_number} was recorded in {receipt.account_name || "the account"} on {formatDateOnlyShort(receipt.issued_date)}. View the PDF in the check register.
+        </div>
+      )}
       {error ? <InlineBanner title="Check printing needs attention" message={error} onRetry={() => void refresh()} /> : null}
 
       {loading && checks.length === 0 ? (

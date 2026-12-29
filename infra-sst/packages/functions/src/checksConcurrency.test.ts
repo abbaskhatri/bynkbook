@@ -18,12 +18,12 @@ vi.mock("./lib/closedPeriods", () => ({ assertNotClosedPeriod: async () => ({ ok
 const businessId = "11111111-1111-4111-8111-111111111111";
 const checkId = "22222222-2222-4222-8222-222222222222";
 const draft = { id: checkId, status: "DRAFT", entry_id: null, account_id: "a" };
-function submit(action: string) {
+function submit(action: string, expected_print_count?: number) {
   return handler({
     requestContext: { authorizer: { jwt: { claims: { sub: "user" } } },
       http: { method: "POST", path: `/v1/businesses/${businessId}/checks/${checkId}/${action}` } },
     pathParameters: { businessId, checkId },
-    body: JSON.stringify({ reason: "Spoiled" }),
+    body: JSON.stringify({ reason: "Spoiled", expected_print_count }),
   });
 }
 beforeEach(() => {
@@ -46,7 +46,7 @@ it("checks again for clearance during void", async () => {
 it.each(["P2034", "P2025"])("reports a concurrent print conflict %s", async code => {
   db.$transaction.mockRejectedValueOnce({ code });
   expect((await submit("confirm-print")).statusCode).toBe(409);
-  expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "Serializable" });
+  expect(db.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "Serializable", timeout: 15000 });
 });
 it("blocks read-only roles", async () => {
   db.userBusinessRole.findFirst.mockResolvedValueOnce({ role: "VIEWER" });
@@ -81,7 +81,7 @@ it.each(["NONE", "VIEW", "FULL"])("respects %s ledger access for checks", async 
 const sample = { ...draft, business_id: businessId, account: { name: "Checking" },
   business: { name: "Example" }, check_number: "001234", issued_date: new Date("2026-01-04"),
   payee_name: "Sample", memo: "Office", amount_cents: 12345n, bill_allocations: [] };
-const printed = { ...sample, status: "PRINTED", entry_id: "e", confirmed_at: new Date("2026-01-05") };
+const printed = { ...sample, status: "PRINTED", entry_id: "e", entry: { id: "e", deleted_at: null }, print_count: 1, confirmed_at: new Date("2026-01-05") };
 function getCopy() {
   return handler({
     requestContext: { authorizer: { jwt: { claims: { sub: "user" } } },
@@ -92,6 +92,7 @@ function getCopy() {
 
 it("attaches a Letter PDF to the same conditional update that issues the payment", async () => {
   db.checkPayment.findFirst.mockResolvedValue(sample);
+  db.checkPayment.update.mockResolvedValue(printed);
   expect((await submit("confirm-print")).statusCode).toBe(200);
   const { where, data } = db.checkPayment.update.mock.calls[0][0];
   expect(where).toEqual({ business_id: businessId, id: checkId, status: "DRAFT" });
@@ -103,6 +104,34 @@ it("attaches a Letter PDF to the same conditional update that issues the payment
     expect(pdf.toLowerCase()).toContain(Buffer.from(value).toString("hex"));
   }
   expect(pdf.slice(Number(pdf.split("startxref")[1].split("%%")[0]))).toMatch(/^xref/);
+});
+
+it("returns a completed issuance on retry without counting another print", async () => {
+  db.checkPayment.findFirst.mockResolvedValue(printed);
+  const response = await submit("confirm-print", 0);
+  expect(JSON.parse(response.body)).toMatchObject({ already_confirmed: true, check: { entry_id: "e" } });
+  expect(db.checkPayment.update).not.toHaveBeenCalled();
+  expect(db.entry.create).not.toHaveBeenCalled();
+});
+
+it("blocks stale reprint confirmations and missing payment links", async () => {
+  db.checkPayment.findFirst.mockResolvedValueOnce(printed).mockResolvedValueOnce({ ...printed, entry: null });
+  expect((await submit("confirm-print", 2)).statusCode).toBe(409);
+  expect((await submit("confirm-print", 0)).statusCode).toBe(409);
+  expect(db.checkPayment.update).not.toHaveBeenCalled();
+});
+
+it("looks up one check outside the first page within the current business", async () => {
+  db.checkPayment.findMany.mockResolvedValue([printed]);
+  db.checkPrintSetting.findMany.mockResolvedValue([]);
+  const result = await handler({
+    requestContext: { authorizer: { jwt: { claims: { sub: "user" } } },
+      http: { method: "GET", path: "/v1/businesses/" + businessId + "/checks" } },
+    pathParameters: { businessId },
+    queryStringParameters: { checkId },
+  });
+  expect(db.checkPayment.findMany.mock.calls[0][0].where).toEqual({ business_id: businessId, id: checkId });
+  expect(JSON.parse(result.body).checks[0]).toMatchObject({ entry_active: true, entry_id: "e" });
 });
 
 it("keeps the first PDF and payment on reprint", async () => {
