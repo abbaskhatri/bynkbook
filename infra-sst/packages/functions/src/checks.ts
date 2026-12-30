@@ -243,6 +243,25 @@ async function handleChecks(event: any) {
     if (!access.view) return json(403, { ok: false, error: "Ledger access is required to view checks." });
     const requestedId = event.queryStringParameters?.checkId;
     if (requestedId !== undefined && !isUuid(requestedId)) return json(400, { ok: false, error: "Invalid check ID" });
+    const draftAccountId = event.queryStringParameters?.draftAccountId;
+    if (draftAccountId !== undefined) {
+      if (!isUuid(draftAccountId) || requestedId) return json(400, { ok: false, error: "Invalid draft scope" });
+      // Filter before limiting so newer issued checks cannot hide an older unposted check.
+      const drafts = await prisma.checkPayment.findMany({
+        where: { business_id: businessId, account_id: draftAccountId, status: "DRAFT", entry_id: null, confirmed_at: null, voided_at: null },
+        select: { id: true, business_id: true, account_id: true, check_number: true, issued_date: true,
+          payee_name: true, amount_cents: true, memo: true, purpose: true, print_count: true, status: true },
+        orderBy: [{ created_at: "asc" }, { id: "asc" }],
+        take: 251,
+      });
+      return json(200, {
+        ok: true, can_write: access.write && WRITE_ROLES.has(role),
+        drafts: drafts.slice(0, 250).map((row: any) => ({
+          ...row, stored_status: row.status, amount_cents: String(row.amount_cents), issued_date: serializeDateOnly(row.issued_date),
+        })),
+        has_more: drafts.length > 250,
+      });
+    }
     const rows = await prisma.checkPayment.findMany({
       where: { business_id: businessId, ...(requestedId ? { id: requestedId } : {}) },
       orderBy: [{ issued_date: "desc" }, { created_at: "desc" }],

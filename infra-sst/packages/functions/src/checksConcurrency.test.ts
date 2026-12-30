@@ -18,6 +18,30 @@ vi.mock("./lib/closedPeriods", () => ({ assertNotClosedPeriod: async () => ({ ok
 const businessId = "11111111-1111-4111-8111-111111111111";
 const checkId = "22222222-2222-4222-8222-222222222222";
 const draft = { id: checkId, status: "DRAFT", entry_id: null, account_id: "a" };
+function ledgerDrafts(draftAccountId: string) {
+  return handler({
+    requestContext: { authorizer: { jwt: { claims: { sub: "user" } } },
+      http: { method: "GET", path: "/v1/businesses/" + businessId + "/checks" } },
+    pathParameters: { businessId }, queryStringParameters: { draftAccountId },
+  });
+}
+it("limits ledger attention to unposted drafts in the requested account before pagination", async () => {
+  const account = "33333333-3333-4333-8333-333333333333";
+  db.checkPayment.findMany.mockResolvedValue([{ ...draft, business_id: businessId, account_id: account,
+    issued_date: new Date("2026-12-31T00:00:00Z"), amount_cents: 850n, check_number: "00012" }]);
+  const response = JSON.parse((await ledgerDrafts(account)).body);
+  expect(db.checkPayment.findMany.mock.calls[0][0].where).toEqual({
+    business_id: businessId, account_id: account, status: "DRAFT", confirmed_at: null, entry_id: null, voided_at: null,
+  });
+  expect(response.can_write).toBe(true);
+  expect(response.drafts[0]).toMatchObject({ amount_cents: "850", check_number: "00012", issued_date: "2026-12-31" });
+  expect(db.checkPrintSetting.findMany).not.toHaveBeenCalled();
+  expect(db.entry.create).not.toHaveBeenCalled();
+});
+it("rejects invalid draft scopes without falling back to all accounts", async () => {
+  expect((await ledgerDrafts("invalid")).statusCode).toBe(400);
+  expect(db.checkPayment.findMany).not.toHaveBeenCalled();
+});
 function submit(action: string, expected_print_count?: number) {
   return handler({
     requestContext: { authorizer: { jwt: { claims: { sub: "user" } } },

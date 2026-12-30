@@ -99,7 +99,23 @@ export async function createCheckDraft(args: {
   });
 }
 
-export async function confirmCheckPrint(businessId: string, check: CheckPayment): Promise<CheckPayment> {
+type CheckIdentity = Pick<CheckPayment, "id" | "business_id" | "account_id" | "stored_status" | "print_count">;
+export type LedgerDraft = CheckIdentity & Pick<CheckPayment, "status" | "check_number" | "issued_date" | "payee_name" | "amount_cents" | "memo" | "purpose">;
+
+export async function listLedgerDrafts(businessId: string, accountId: string) {
+  const result: { drafts: LedgerDraft[]; can_write: boolean; has_more: boolean } = await apiFetch(
+    `/v1/businesses/${encodeURIComponent(businessId)}/checks?draftAccountId=${encodeURIComponent(accountId)}`
+  );
+  if (!Array.isArray(result.drafts)) throw new Error("Draft check list unavailable");
+  return {
+    canWrite: result.can_write === true,
+    more: result.has_more === true,
+    drafts: result.drafts.filter(row => row.business_id === businessId && row.account_id === accountId &&
+      row.status === "DRAFT" && row.stored_status === "DRAFT"),
+  };
+}
+
+export async function confirmCheckPrint(businessId: string, check: CheckIdentity): Promise<CheckPayment> {
   if (check.business_id !== businessId) throw new Error("The selected business changed.");
   const path = "/v1/businesses/" + encodeURIComponent(businessId) + "/checks";
   const expected = check.stored_status === "DRAFT" ? 0 : check.print_count;

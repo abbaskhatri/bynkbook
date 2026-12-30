@@ -129,6 +129,7 @@ import { CapsuleSelect } from "@/components/app/capsule-select";
 import { TotalsFooter } from "@/components/ledger/totals-footer";
 
 import { InlineBanner } from "@/components/app/inline-banner";
+import { LedgerDrafts } from "@/components/app/ledger-drafts";
 import { EmptyStateCard } from "@/components/app/empty-state";
 import { appErrorMessageOrNull } from "@/lib/errors/app-error";
 import { aiUserMessage } from "@/lib/errors/ai";
@@ -5127,6 +5128,10 @@ date: r.date,
       </div>
 
       <div className="px-3 space-y-2">
+        {selectedBusinessId && selectedAccountId && selectedAccount?.type === "CHECKING" && (
+          <LedgerDrafts key={selectedBusinessId + ":" + selectedAccountId} businessId={selectedBusinessId}
+            accountId={selectedAccountId} accountName={selectedAccount.name} />
+        )}
         {bannerMsg ? (
           <InlineBanner title="Can’t load ledger" message={bannerMsg} onRetry={() => retrySurfaceLoads()} />
         ) : null}
