@@ -1,3 +1,4 @@
+import { notifyFinancialWrite } from "@/lib/queries/financialFreshness";
 import { apiFetch } from "./client";
 
 export type CheckStatus = "DRAFT" | "OUTSTANDING" | "CLEARED" | "VOIDED";
@@ -17,6 +18,7 @@ export type CheckPayment = {
   account_id: string;
   account_name?: string | null;
   entry_id?: string | null;
+  entry_active?: boolean;
   vendor_id?: string | null;
   vendor_name?: string | null;
   category_id?: string | null;
@@ -97,8 +99,30 @@ export async function createCheckDraft(args: {
   });
 }
 
-export async function confirmCheckPrint(businessId: string, checkId: string): Promise<{ ok: true; check: CheckPayment }> {
-  return apiFetch(`/v1/businesses/${businessId}/checks/${checkId}/confirm-print`, { method: "POST" });
+export async function confirmCheckPrint(businessId: string, check: CheckPayment): Promise<CheckPayment> {
+  if (check.business_id !== businessId) throw new Error("The selected business changed.");
+  const path = "/v1/businesses/" + encodeURIComponent(businessId) + "/checks";
+  const expected = check.stored_status === "DRAFT" ? 0 : check.print_count;
+  const recorded = (row?: CheckPayment): row is CheckPayment => !!row
+    && row.id === check.id && row.business_id === businessId && row.account_id === check.account_id
+    && row.stored_status === "PRINTED" && !!row.confirmed_at && !!row.entry_id
+    && row.entry_active === true && row.print_count > expected;
+  try {
+    const result: { ok: true; check: CheckPayment } = await apiFetch(path + "/" + encodeURIComponent(check.id) + "/confirm-print", {
+      method: "POST", body: JSON.stringify({ expected_print_count: expected }),
+    });
+    if (!recorded(result.check)) throw new Error("Unverified check confirmation");
+    return result.check;
+  } catch (error) {
+    // Read only. A timeout may occur after the transaction has already committed.
+    if (expected !== 0) throw error;
+    const current: { checks: CheckPayment[] } | null = await apiFetch(path + "?checkId=" + encodeURIComponent(check.id))
+      .catch(() => null);
+    const saved = current?.checks?.find(recorded);
+    if (!saved) throw error;
+    notifyFinancialWrite(path, "POST");
+    return saved;
+  }
 }
 
 export async function voidCheck(businessId: string, checkId: string, reason: string): Promise<{ ok: true; check: CheckPayment }> {

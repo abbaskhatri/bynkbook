@@ -1,3 +1,4 @@
+import { extractEntryRef } from "../ledger/helpers";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { apiFetch } from "./client";
 import { loadEntriesForQuery, type EntryList } from "./entries";
@@ -34,4 +35,14 @@ describe("incremental entry reads", () => {
     const result = await loadEntriesForQuery({ ...request, pageCount: 5 }, cached);
     expect(result.map((row) => row.id)).toEqual(["one", "two", "three", "four", "five"]);
   });
+});
+
+test("issued check numbers take priority over memo text and manual references still work", async () => {
+  vi.mocked(apiFetch).mockResolvedValue({ items: [
+    { id: "a", check_id: "check", ref: "00123", memo: "Ref: supplier" },
+    { id: "b", ref: null, memo: "Ref: manual" },
+    { id: "c", memo: "Check 999" },
+  ] });
+  const rows = await loadEntriesForQuery({ ...request, limit: 10 });
+  expect(rows.map(extractEntryRef)).toEqual(["00123", "manual", ""]);
 });

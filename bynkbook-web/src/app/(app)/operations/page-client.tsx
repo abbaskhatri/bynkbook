@@ -15,6 +15,7 @@ import {
 
 import { PageHeader } from "@/components/app/page-header";
 import { InlineBanner } from "@/components/app/inline-banner";
+import { overviewNotice, retryOverview } from "./overview-status";
 import { AppDialog } from "@/components/primitives/AppDialog";
 import { DialogFooter } from "@/components/primitives/DialogFooter";
 import { Button } from "@/components/ui/button";
@@ -102,6 +103,8 @@ export default function OperationsPageClient() {
   useEffect(() => {
     const current = { businessId, controller: new AbortController() };
     syncScope.current = current;
+    setActionMessage(null);
+    setSelectedCandidate(null);
     setBankRefreshMessage(null);
     return () => current.controller.abort();
   }, [businessId]);
@@ -111,6 +114,7 @@ export default function OperationsPageClient() {
     enabled: !!businessId,
     queryFn: () => getOperationsOverview(String(businessId)),
     staleTime: 30_000,
+    retry: retryOverview,
     refetchInterval: false,
     refetchOnWindowFocus: false,
     refetchOnMount: true,
@@ -118,6 +122,7 @@ export default function OperationsPageClient() {
   });
 
   const refreshBankDataMutation = useMutation({
+    onMutate: () => setBankRefreshMessage(null),
     mutationFn: async (options: { automatic: boolean; refreshTransactions: boolean }) => {
       if (!businessId) throw new Error("Choose a business first.");
       const signal = syncScope.current?.controller.signal;
@@ -174,13 +179,9 @@ export default function OperationsPageClient() {
 
       }
       signal.throwIfAborted();
-      await queryClient.invalidateQueries({ queryKey: ["operationsOverview", businessId], refetchType: "none" });
-      await queryClient.fetchQuery({
-        queryKey: ["operationsOverview", businessId],
-        queryFn: () => getOperationsOverview(String(businessId)),
-        staleTime: 0,
-      });
+      // Report a failed read through the overview query, never as a failed bank write.
       await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["operationsOverview", businessId], exact: true }),
         queryClient.invalidateQueries({ queryKey: ["accounts", businessId] }),
         queryClient.invalidateQueries({ queryKey: ["bankTransactions", businessId] }),
         queryClient.invalidateQueries({ queryKey: ["dashboardExec"], refetchType: "none" }),
@@ -237,10 +238,11 @@ export default function OperationsPageClient() {
     },
   });
 
-  const data = overviewQ.data;
+  const notice = overviewQ.error ? overviewNotice(overviewQ.error, !!overviewQ.data) : null;
+  const data = notice?.hideSnapshot ? undefined : overviewQ.data;
 
   useEffect(() => {
-    if (!businessId || !data || refreshBankDataMutation.isPending) return;
+    if (!businessId || !data || overviewQ.error || overviewQ.isFetching || refreshBankDataMutation.isPending) return;
     const hasBankRefreshWork = data.bank_health.accounts.some((account) =>
       account.connected &&
       String(account.account_type ?? "").toUpperCase() !== "CASH" &&
@@ -254,7 +256,7 @@ export default function OperationsPageClient() {
     if (autoRefreshScopesRef.current.has(scope)) return;
     autoRefreshScopesRef.current.add(scope);
     refreshBankData({ automatic: true, refreshTransactions: false });
-  }, [businessId, data, refreshBankDataMutation.isPending, refreshBankData]);
+  }, [businessId, data, overviewQ.error, overviewQ.isFetching, refreshBankDataMutation.isPending, refreshBankData]);
   const forecastEnding = data?.forecast.weeks.at(-1)?.ending_cash_cents ?? data?.forecast.starting_cash_cents ?? "0";
   const highestForecastAbs = useMemo(
     () => Math.max(1, ...(data?.forecast.weeks ?? []).map((row) => Math.abs(Number(row.net_cents ?? 0)))),
@@ -272,7 +274,7 @@ export default function OperationsPageClient() {
               variant="outline"
               className="h-9"
               onClick={() => refreshBankDataMutation.mutate({ automatic: false, refreshTransactions: true })}
-              disabled={!businessId || overviewQ.isFetching || refreshBankDataMutation.isPending}
+              disabled={!businessId || !!notice || overviewQ.isFetching || refreshBankDataMutation.isPending}
             >
               <RefreshCw className={`h-4 w-4 ${overviewQ.isFetching || refreshBankDataMutation.isPending ? "animate-spin" : ""}`} />
               {refreshBankDataMutation.isPending ? "Contacting bank…" : "Refresh bank now"}
@@ -281,11 +283,16 @@ export default function OperationsPageClient() {
         />
       </div>
 
-      {overviewQ.error ? (
-        <InlineBanner title="Financial operations did not load" message="The underlying books were not changed. Retry this read-only overview." onRetry={() => void overviewQ.refetch()} />
+      {notice ? (
+        <InlineBanner title={notice.title} message={notice.message} onRetry={overviewQ.isFetching ? null : () => {
+          if (businessId) autoRefreshScopesRef.current.add(`${businessId}:${new Date().toISOString().slice(0, 10)}`);
+          void overviewQ.refetch();
+        }} />
       ) : null}
-      {actionMessage ? <InlineBanner title="Transfer completed" message={actionMessage} /> : null}
-      {bankRefreshMessage ? <InlineBanner title="Bank data current" message={bankRefreshMessage} /> : null}
+      {actionMessage && !notice?.hideSnapshot && <p role="status" className="rounded-lg border p-3 text-sm">Transfer completed. {actionMessage}</p>}
+      {bankRefreshMessage && !notice && !refreshBankDataMutation.isError && !overviewQ.isFetching && (
+        <p role="status" className="rounded-lg border border-bb-border bg-bb-surface-card p-3 text-sm">{bankRefreshMessage}</p>
+      )}
       {refreshBankDataMutation.error ? (
         <InlineBanner
           title="Bank refresh did not finish"
@@ -427,7 +434,7 @@ export default function OperationsPageClient() {
                     <div className="mt-1 text-xs leading-5 text-bb-text-muted">{candidate.reason}</div>
                   </div>
                   <div className="text-left md:text-right"><div className="text-sm font-semibold tabular-nums">{formatUsdSafe(candidate.amount_cents)}</div><div className="text-[11px] tabular-nums text-bb-text-muted">{candidate.outbound_date} → {candidate.inbound_date}</div></div>
-                  <Button className="h-9" onClick={() => { setActionMessage(null); setSelectedCandidate(candidate); }}>Review pair</Button>
+                  <Button className="h-9" disabled={!!notice} onClick={() => { setActionMessage(null); setSelectedCandidate(candidate); }}>Review pair</Button>
                 </div>
               ))}
             </CardContent>
@@ -436,12 +443,12 @@ export default function OperationsPageClient() {
       ) : null}
 
       <AppDialog
-        open={!!selectedCandidate}
+        open={!!selectedCandidate && !notice?.hideSnapshot}
         onClose={() => setSelectedCandidate(null)}
         title="Confirm transfer pair"
         size="md"
         footer={
-          <DialogFooter right={<><Button variant="outline" onClick={() => setSelectedCandidate(null)} disabled={pairMutation.isPending}>Cancel</Button><Button onClick={() => selectedCandidate && pairMutation.mutate(selectedCandidate)} disabled={!selectedCandidate || pairMutation.isPending}>{pairMutation.isPending ? "Creating transfer…" : "Create and match transfer"}</Button></>}/>
+          <DialogFooter right={<><Button variant="outline" onClick={() => setSelectedCandidate(null)} disabled={pairMutation.isPending}>Cancel</Button><Button onClick={() => selectedCandidate && pairMutation.mutate(selectedCandidate)} disabled={!!notice || !selectedCandidate || pairMutation.isPending}>{pairMutation.isPending ? "Creating transfer…" : "Create and match transfer"}</Button></>}/>
         }
       >
         {selectedCandidate ? (

@@ -1195,10 +1195,10 @@ function AccountLedger() {
 
     return rowsUi.filter((r) => {
       // Payee/text search: when server-filtered, the backend already applied
-      // it (against payee AND memo), so re-filtering here would hide valid
+      // it (against payee, memo or check number), so re-filtering here would hide valid
       // memo-only matches and make the count disagree with the rows. Only run
       // the client payee filter in browse mode.
-      if (!isServerFiltered && q && !r.payee.toLowerCase().includes(q)) return false;
+      if (!isServerFiltered && q && !r.payee.toLowerCase().includes(q) && !r.ref?.toLowerCase().includes(q)) return false;
 
       // Type filter (rawType expected to be "INCOME"/"EXPENSE" for real rows)
       if (filterType !== "ALL") {
@@ -2722,6 +2722,7 @@ function AccountLedger() {
         category_id: backendType === "INCOME" || backendType === "EXPENSE" ? catId : null,
         memo: (() => {
           const current = entriesWithOpening.find((e) => String(e.id) === String(entryId));
+          if (current?.check_id) return current.memo;
           if (backendType === "ADJUSTMENT") return memoWithRef(catName, editDraft.ref) ?? null;
           return memoWithRef(stripMemoRef(current?.memo), editDraft.ref) ?? (extractEntryRef(current) ? null : undefined);
         })(),
@@ -3107,7 +3108,7 @@ function AccountLedger() {
           <input
             ref={searchInputRef}
             className={[inputH7, "w-full md:w-[220px] min-w-[160px] md:min-w-[180px]"].join(" ")}
-            placeholder="Search all entries — payee or memo (press /)"
+                  placeholder="Search all entries — payee, memo or check # (press /)"
             aria-label="Search by payee"
             value={searchPayee}
             onChange={(e) => setSearchPayee(e.target.value)}
@@ -3787,6 +3788,7 @@ function AccountLedger() {
             {isEditing && editDraft ? (
               <input
                 ref={editRefRef}
+                readOnly={!!entryById.get(r.id)?.check_id}
                 className={inputH7 + " tabular-nums"}
                 value={editDraft.ref}
                 onChange={(e) => setEditDraft({ ...editDraft, ref: e.target.value })}
@@ -5433,7 +5435,7 @@ date: r.date,
                     if (next) setEditDraft({ ...editDraft, ...next });
                   }} /></label>
             </div>
-            <label className="grid gap-1 text-xs">Reference<input className="min-h-11 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.ref} onChange={(e) => setEditDraft({ ...editDraft, ref: e.target.value })} /></label>
+            <label className="grid gap-1 text-xs">Reference<input readOnly={!!entryById.get(mobileRecord.id)?.check_id} className="min-h-11 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.ref} onChange={(e) => setEditDraft({ ...editDraft, ref: e.target.value })} /></label>
             {["INCOME", "EXPENSE"].includes(String(mobileRecord.rawType).toUpperCase()) ? <label className="grid gap-1 text-xs">Category<select className="min-h-11 rounded-md border border-bb-border bg-bb-surface-card px-3 text-sm" value={editDraft.categoryId || ""} onChange={(e) => setEditDraft({ ...editDraft, categoryId: e.target.value || null, category: categoryNameById.get(e.target.value) || "" })}><option value="">Uncategorized</option>{Array.from(categoryNameById).map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label> : null}
           </div> : <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm"><dt className="text-bb-text-muted">Date</dt><dd>{formatLedgerDateForDisplay(mobileRecord.date)}</dd><dt className="text-bb-text-muted">Category</dt><dd>{mobileRecord.category || "Uncategorized"}</dd><dt className="text-bb-text-muted">Status</dt><dd>{mobileRecord.status}</dd><dt className="text-bb-text-muted">Type</dt><dd>{mobileRecord.typeDisplay}</dd><dt className="text-bb-text-muted">Reference</dt><dd>{mobileRecord.ref || "—"}</dd></dl>}
           {mobileRecord.isClosedPeriod ? <p className="text-xs text-bb-text-muted">This entry belongs to a closed period.</p> : null}

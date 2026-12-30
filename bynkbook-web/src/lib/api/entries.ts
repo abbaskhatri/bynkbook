@@ -15,6 +15,7 @@ export type Entry = {
   type: string;
   method: string | null;
   check_id?: string | null;
+  ref?: string | null;
   status: string;
 
   category_id?: string | null;
@@ -178,6 +179,7 @@ function normalizeEntry(raw: any): Entry {
     type,
     method,
     check_id: asString(pick(raw, ["check_id", "checkId"])) ?? null,
+    ref: asString(pick(raw, ["ref", "reference", "reference_number", "referenceNumber"]))?.trim() || null,
     status,
     category_id,
     category_name,

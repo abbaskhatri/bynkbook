@@ -54,6 +54,13 @@ export default function ChecksPageClient() {
   const businessesQ = useBusinesses();
   const urlBusinessId = searchParams.get("businessId") ?? searchParams.get("businessesId");
   const businessId = urlBusinessId ?? businessesQ.data?.[0]?.id ?? null;
+  return <BusinessChecks key={businessId} businessId={businessId} businessesQ={businessesQ} />;
+}
+
+function BusinessChecks({ businessId, businessesQ }: {
+  businessId: string | null;
+  businessesQ: ReturnType<typeof useBusinesses>;
+}) {
   const business = useMemo(() => (businessesQ.data ?? []).find((item: any) => item.id === businessId), [businessId, businessesQ.data]);
   const role = String(business?.role ?? "").toUpperCase();
   const [registerWritable, setRegisterWritable] = useState(false);
@@ -68,7 +75,9 @@ export default function ChecksPageClient() {
   const [settings, setSettings] = useState<CheckPrintSetting[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [registerFailed, setRegisterFailed] = useState(false);
+  const [lookupsFailed, setLookupsFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -107,28 +116,40 @@ export default function ChecksPageClient() {
     [allocationByBill]
   );
 
-  const refresh = useCallback(async () => {
+  const refreshVersion = useRef(0);
+  const [receipt, setReceipt] = useState<CheckPayment | null>(null);
+  const refresh = useCallback(async (registerOnly = false) => {
+    const version = ++refreshVersion.current;
     if (!businessId) return;
     setLoading(true);
     setError(null);
     try {
-      const [checkResult, vendorResult, categoryResult] = await Promise.all([
-        listChecks(businessId),
+      const lookups = registerOnly ? null : Promise.allSettled([
         listVendors({ businessId, sort: "name_asc" }),
         listCategories(businessId, { includeArchived: false }),
       ]);
+      const checkResult = await listChecks(businessId);
+      if (version !== refreshVersion.current) return;
+      setRegisterFailed(false);
       setChecks(checkResult.checks ?? []);
       setRegisterWritable(checkResult.can_write === true);
       setHasMore(!!checkResult.has_more);
       setSettings(checkResult.settings ?? []);
-      setVendors(vendorResult.vendors ?? []);
-      setCategories(categoryResult.rows ?? []);
+      if (lookups) {
+        const [vendorResult, categoryResult] = await lookups;
+        if (version !== refreshVersion.current) return;
+        setLookupsFailed(vendorResult.status === "rejected" || categoryResult.status === "rejected");
+        if (vendorResult.status === "fulfilled") setVendors(vendorResult.value.vendors ?? []);
+        if (categoryResult.status === "fulfilled") setCategories(categoryResult.value.rows ?? []);
+      }
 
     } catch (err) {
+      if (version !== refreshVersion.current) return;
       setRegisterWritable(false);
+      setRegisterFailed(true);
       setError(appErrorMessageOrNull(err) ?? "Checks could not be loaded.");
     } finally {
-      setLoading(false);
+      if (version === refreshVersion.current) setLoading(false);
     }
   }, [businessId]);
 
@@ -323,8 +344,10 @@ export default function ChecksPageClient() {
         memo: memo.trim() || null,
         bill_allocations: allocations,
       });
+      setReceipt(null);
+      setChecks(rows => [result.check, ...rows.filter(row => row.id !== result.check.id)]);
       setComposerOpen(false);
-      void refresh();
+      void refresh(true);
       openSslt104PrintWindow({ check: result.check, businessName: business?.name ?? "Bynkbook business", setting: selectedSetting }, previewWindow);
       setPendingPrintedCheck(result.check);
       setPrintConfirmOpen(true);
@@ -364,12 +387,21 @@ export default function ChecksPageClient() {
     if (!businessId || !pendingPrintedCheck || !canWrite || busy) return;
     setBusy(true);
     try {
-      await confirmCheckPrint(businessId, pendingPrintedCheck.id);
+      setError(null);
+      setReceipt(null);
+      const issued = await confirmCheckPrint(businessId, pendingPrintedCheck);
+      setChecks(rows => rows.map(row => row.id === issued.id ? issued : row));
+      setReceipt(issued);
       setPrintConfirmOpen(false);
       setPendingPrintedCheck(null);
-      await refresh();
+      await refresh(true);
     } catch (err) {
-      setError(appErrorMessageOrNull(err) ?? "The printed check could not be confirmed.");
+      if (pendingPrintedCheck.stored_status === "PRINTED") {
+        setError("Reprint could not be verified. The payment was already recorded. Keep only one usable copy.");
+        return;
+      }
+      setError((appErrorMessageOrNull(err) ?? "Confirmation could not be verified.") +
+        " Do not print again or enter another payment. Refresh Checks. If this check is still a draft, use Already printed? to confirm the existing paper check.");
     } finally {
       setBusy(false);
     }
@@ -380,6 +412,7 @@ export default function ChecksPageClient() {
     setBusy(true);
     try {
       await voidCheck(businessId, voidTarget.id, voidReason);
+      setReceipt(null);
       setVoidTarget(null);
       setVoidReason("");
       setPrintConfirmOpen(false);
@@ -405,7 +438,7 @@ export default function ChecksPageClient() {
             icon={<FileCheck2 className="h-4 w-4" />}
             title="Checks"
             subtitle="Prepare, print, and track checks without requiring a vendor or invoice."
-            right={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => openSetup()} disabled={!canWrite || !checkingAccounts.length}><Settings2 className="h-4 w-4" /> Setup</Button><Button size="sm" onClick={openComposer} disabled={!canWrite || loading}><Printer className="h-4 w-4" /> New check</Button></div>}
+            right={<div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => openSetup()} disabled={!canWrite || !checkingAccounts.length}><Settings2 className="h-4 w-4" /> Setup</Button><Button size="sm" onClick={openComposer} disabled={!canWrite || loading || lookupsFailed}><Printer className="h-4 w-4" /> New check</Button></div>}
           />
         </div>
         <div className="border-t border-bb-border bg-bb-surface-soft px-4 py-3">
@@ -419,10 +452,25 @@ export default function ChecksPageClient() {
         </div>
       </section>
 
+      {receipt && receipt.business_id === businessId && (
+        <div role="status" className="rounded-lg border border-bb-border bg-bb-surface-card p-3 text-sm">
+          Check #{receipt.check_number} was recorded in {receipt.account_name || "the account"} on {formatDateOnlyShort(receipt.issued_date)}. View the PDF in the check register.
+        </div>
+      )}
       {error ? <InlineBanner title="Check printing needs attention" message={error} onRetry={() => void refresh()} /> : null}
 
-      {loading && checks.length === 0 ? (
+      {lookupsFailed && !registerFailed && <InlineBanner title="New checks paused" message="Vendors or categories could not load. You can still review existing checks." onRetry={() => void refresh()} />}
+      {!registerFailed && checks.some(check => check.status === "DRAFT") && (
+        <div role="status" className="rounded-lg border border-bb-border p-3 text-sm">
+          Draft checks are awaiting confirmation. If you already printed one, verify the number and amount and check the ledger for a duplicate. Use <strong>Already printed?</strong> on that draft to confirm without printing again.
+        </div>
+      )}
+      {registerFailed && !loading && checks.length === 0 ? (
+        <p role="alert">Check register unavailable. Refresh before creating another check.</p>
+      ) : loading && checks.length === 0 ? (
         <div className="flex min-h-48 items-center justify-center rounded-xl border border-bb-border bg-bb-surface-card"><Loader2 className="h-5 w-5 animate-spin text-bb-text-muted" /></div>
+      ) : checks.length === 0 && (!canWrite || lookupsFailed) ? (
+        <p>No checks yet</p>
       ) : checks.length === 0 ? (
         <EmptyStateCard title="No checks yet" description="Create a check for any payee, or link it to a vendor and open bills when useful." primary={{ label: "Create your first check", onClick: openComposer }} secondary={checkingAccounts.length ? { label: "Configure check stock", onClick: () => openSetup() } : null} />
       ) : (

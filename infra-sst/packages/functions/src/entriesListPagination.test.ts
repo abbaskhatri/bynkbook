@@ -343,3 +343,17 @@ test("targeted entry lookup finds an older row without exposing another scope", 
   expect(result.entries.map((row: any) => row.id)).toEqual([target]);
   expect(prisma.entry.count).toHaveBeenCalledWith({ where: expect.objectContaining({ id: target, business_id: businessId, account_id: accountId }) });
 });
+
+test("ledger reads the issued number without rewriting the memo or exposing draft numbers", async () => {
+  const base = entry({ id: "issued", date: "2026-01-01", created_at: "2026-01-01T10:00:00Z", amount_cents: "-100", method: "CHECK", memo: "Supplies" });
+  const { handler, prisma } = await loadHandler([
+    { ...base, checkPayment: { id: "a", confirmed_at: new Date(), check_number: "00123" } },
+    { ...base, id: "draft", checkPayment: { id: "b", confirmed_at: null, check_number: "00124" } },
+  ]);
+  const { entries } = JSON.parse((await handler(event())).body);
+  expect(entries).toContainEqual(expect.objectContaining({ id: "issued", ref: "00123", check_id: "a", memo: "Supplies" }));
+  expect(entries).toContainEqual(expect.objectContaining({ id: "draft", ref: null, check_id: null }));
+  expect(prisma.entry.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    include: { checkPayment: { select: { id: true, confirmed_at: true, check_number: true } } },
+  }));
+});
